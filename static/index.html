@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChainTrail — follow the money on Solana</title>
+<script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --text:#e6edf3; --muted:#8b949e;
+          --accent:#14f195; --accent2:#9945ff; --warn:#f0883e; --hot:#ff4d6d; }
+  * { box-sizing: border-box; }
+  body { margin:0; font: 14px/1.45 ui-sans-serif, system-ui, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); display:flex; height:100vh; }
+  aside { width: 380px; min-width: 380px; background:var(--panel); border-right:1px solid var(--line); overflow-y:auto; padding:16px 16px 40px; }
+  main { flex:1; position:relative; }
+  #cy { position:absolute; inset:0; }
+  h1 { font-size:20px; margin:0; letter-spacing:.3px; }
+  h1 span { background: linear-gradient(90deg,var(--accent2),var(--accent)); -webkit-background-clip:text; color:transparent; }
+  .tag { color:var(--muted); font-size:12px; margin:2px 0 14px; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); margin:18px 0 8px; }
+  input, textarea, select { width:100%; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:7px 9px; font: 12px ui-monospace, Consolas, monospace; }
+  textarea { height:90px; resize:vertical; }
+  .row { display:flex; gap:6px; margin-top:6px; }
+  .row > * { flex:1; }
+  button { background:var(--accent); color:#04140c; border:0; border-radius:6px; padding:8px 10px; font-weight:600; cursor:pointer; margin-top:6px; width:100%; }
+  button.alt { background:transparent; color:var(--text); border:1px solid var(--line); font-weight:500; }
+  button:disabled { opacity:.5; cursor:wait; }
+  .pills { display:flex; flex-wrap:wrap; gap:6px; }
+  .pills button { width:auto; flex:1 1 45%; }
+  #status { font-size:12px; color:var(--muted); margin-top:8px; min-height:18px; white-space:pre-wrap; }
+  #out { font: 12px ui-monospace, Consolas, monospace; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:8px; max-height:340px; overflow:auto; white-space:pre-wrap; word-break:break-all; }
+  #out:empty { display:none; }
+  .addr { color:var(--accent); cursor:pointer; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  td, th { text-align:left; padding:3px 4px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; }
+  #legend { position:absolute; right:12px; bottom:12px; background:rgba(22,27,34,.9); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-size:12px; color:var(--muted); }
+  #legend i { display:inline-block; width:10px; height:10px; border-radius:50%; margin:0 4px 0 10px; vertical-align:middle; }
+  #empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--muted); text-align:center; pointer-events:none; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>⛓ <span>ChainTrail</span></h1>
+  <div class="tag">Follow the money on Solana — a fund-flow graph in an embedded <b>Relate</b> database.</div>
+
+  <h2>1 · Investigate a wallet</h2>
+  <input id="seed" placeholder="Solana wallet address">
+  <div class="row">
+    <select id="depth" title="Hops to expand"><option value="1">1 hop</option><option value="2" selected>2 hops</option></select>
+    <select id="limit" title="Transactions per wallet"><option>10</option><option selected>25</option><option>50</option></select>
+  </div>
+  <button id="ingestBtn">Pull history into the graph</button>
+
+  <h2>2 · Find the trail</h2>
+  <input id="from" placeholder="From wallet (click a node)">
+  <input id="to" placeholder="To wallet (shift-click a node)" style="margin-top:6px">
+  <button id="trailBtn" class="alt">Shortest money trail →</button>
+
+  <h2>3 · Spot patterns</h2>
+  <div class="pills">
+    <button class="alt" data-p="cycles">🔁 Round-trips</button>
+    <button class="alt" data-p="fan_out">📤 Fan-out (airdrop / sybil)</button>
+    <button class="alt" data-p="fan_in">📥 Fan-in (collectors)</button>
+    <button class="alt" data-p="shared_funders">🧬 Shared funders</button>
+  </div>
+
+  <h2>4 · Ask the graph (Cypher)</h2>
+  <textarea id="cypher">MATCH (a:Wallet)-[t:TRANSFER]->(b:Wallet)
+RETURN t.asset AS asset, count(*) AS transfers, round(sum(t.amount), 4) AS volume
+ORDER BY transfers DESC LIMIT 10</textarea>
+  <button id="cypherBtn" class="alt">Run query</button>
+
+  <div id="status"></div>
+  <h2>Result</h2>
+  <div id="out"></div>
+</aside>
+<main>
+  <div id="cy"></div>
+  <div id="empty">No wallets yet.<br>Paste a Solana address and pull its history — or run <code>chaintrail demo</code>.</div>
+  <div id="legend"><i style="background:var(--accent2)"></i>investigated <i style="background:#58a6ff"></i>counterparty <i style="background:var(--hot)"></i>trail / pattern</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const short = a => a && a.length > 12 ? a.slice(0,4) + '…' + a.slice(-4) : a;
+const status = t => $('status').textContent = t || '';
+const out = (html) => $('out').innerHTML = html;
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const j = await r.json();
+  if (!r.ok || j.error) throw new Error(j.error || r.statusText);
+  return j;
+}
+const post = (path, body) => api(path, {method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body)});
+
+const cy = cytoscape({
+  container: $('cy'),
+  style: [
+    { selector: 'node', style: { 'background-color': '#58a6ff', 'label': 'data(short)', 'color': '#c9d1d9', 'font-size': 9,
+        'width': 'mapData(degree, 1, 30, 14, 46)', 'height': 'mapData(degree, 1, 30, 14, 46)', 'text-valign': 'bottom', 'text-margin-y': 3 } },
+    { selector: 'node[?ingested]', style: { 'background-color': '#9945ff', 'border-width': 2, 'border-color': '#14f195' } },
+    { selector: 'edge', style: { 'width': 'mapData(count, 1, 20, 1, 6)', 'line-color': '#30363d', 'target-arrow-color': '#30363d',
+        'target-arrow-shape': 'triangle', 'curve-style': 'bezier', 'arrow-scale': .8, 'label': 'data(label)', 'font-size': 7, 'color': '#8b949e',
+        'text-rotation': 'autorotate', 'text-background-color': '#0d1117', 'text-background-opacity': .8, 'text-background-padding': 1 } },
+    { selector: '.hot', style: { 'background-color': '#ff4d6d', 'line-color': '#ff4d6d', 'target-arrow-color': '#ff4d6d', 'z-index': 10, 'color': '#fff' } },
+    { selector: '.faded', style: { 'opacity': .15 } },
+    { selector: ':selected', style: { 'border-width': 3, 'border-color': '#f0883e' } },
+  ],
+  wheelSensitivity: 0.3,
+});
+
+async function loadGraph() {
+  const g = await api('/api/graph');
+  cy.elements().remove();
+  cy.add(g.nodes.map(n => ({ data: { id: n.address, short: short(n.address), degree: n.degree, ingested: n.ingested } })));
+  cy.add(g.edges.map((e, i) => ({ data: { id: 'e' + i, source: e.from, target: e.to, count: e.count,
+      label: `${(+e.amount).toLocaleString(undefined,{maximumFractionDigits:3})} ${short(e.asset)}` } })));
+  $('empty').style.display = g.nodes.length ? 'none' : 'flex';
+  cy.layout({ name: 'cose', animate: false, nodeRepulsion: 9000, idealEdgeLength: 90, padding: 30 }).run();
+  status(`${g.nodes.length} wallets · ${g.edges.length} money flows in the graph`);
+}
+
+function highlight(addresses, edgePairs) {
+  cy.elements().removeClass('hot').addClass('faded');
+  const set = new Set(addresses);
+  cy.nodes().filter(n => set.has(n.id())).removeClass('faded').addClass('hot');
+  (edgePairs || []).forEach(([a, b]) => cy.edges(`[source = "${a}"][target = "${b}"]`).removeClass('faded').addClass('hot'));
+  const hot = cy.$('.hot');
+  if (hot.length) cy.animate({ fit: { eles: hot, padding: 80 } }, { duration: 400 });
+}
+function clearHighlight() { cy.elements().removeClass('hot faded'); }
+
+cy.on('tap', 'node', async (ev) => {
+  const a = ev.target.id();
+  if (ev.originalEvent.shiftKey) { $('to').value = a; return; }
+  $('from').value = a; $('seed').value = a;
+  clearHighlight();
+  try {
+    const i = await api('/api/insights?address=' + encodeURIComponent(a));
+    out(`<b class="addr">${a}</b><br><br>
+      <table><tr><th>asset</th><th>in</th><th>out</th></tr>
+      ${i.flows.map(f => `<tr><td>${short(f.asset)}</td><td>${f.inflow}</td><td>${f.outflow}</td></tr>`).join('')}</table><br>
+      <b>Top counterparties</b>
+      <table><tr><th>wallet</th><th>asset</th><th>sent</th><th>recv</th></tr>
+      ${i.counterparties.map(c => `<tr><td class="addr" onclick="focusNode('${c.address}')">${short(c.address)}</td><td>${short(c.asset)}</td><td>${c.sent}</td><td>${c.received}</td></tr>`).join('')}</table>`);
+  } catch (e) { status(e.message); }
+});
+cy.on('tap', ev => { if (ev.target === cy) clearHighlight(); });
+window.focusNode = a => { const n = cy.$id(a); if (n.length) { cy.animate({ center: { eles: n }, zoom: 1.6 }); n.select(); } };
+
+$('ingestBtn').onclick = async () => {
+  const address = $('seed').value.trim();
+  if (!address) return status('Enter a wallet address first.');
+  const b = $('ingestBtn'); b.disabled = true;
+  status('Pulling transactions from Solana… (public RPC is slow, ~1 tx/sec)');
+  try {
+    const r = await post('/api/ingest', { address, depth: +$('depth').value, limit: +$('limit').value });
+    status(`Added ${r.transactions} transactions, ${r.transfers} transfers across ${r.wallets_expanded} wallets.`);
+    await loadGraph();
+    focusNode(address);
+  } catch (e) { status('Ingest failed: ' + e.message); }
+  b.disabled = false;
+};
+
+$('trailBtn').onclick = async () => {
+  const from = $('from').value.trim(), to = $('to').value.trim();
+  if (!from || !to) return status('Pick a From and a To wallet (click, then shift-click nodes).');
+  try {
+    const r = await api(`/api/trail?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+    if (!r.path.length) { clearHighlight(); out(''); return status('No money trail between these wallets in the graph (within 6 hops).'); }
+    const pairs = r.path.slice(1).map((a, i) => [r.path[i], a]);
+    highlight(r.path, r.directed ? pairs : pairs.concat(pairs.map(([a,b]) => [b,a])));
+    status(`${r.directed ? 'Directed money trail' : 'Connection (ignoring direction)'}: ${r.path.length - 1} hop(s).`);
+    out(r.steps.map(s => `<span class="addr" onclick="focusNode('${s.from}')">${short(s.from)}</span> → <span class="addr" onclick="focusNode('${s.to}')">${short(s.to)}</span>  ${s.amount} ${short(s.asset)}`).join('\n'));
+  } catch (e) { status(e.message); }
+};
+
+document.querySelectorAll('[data-p]').forEach(btn => btn.onclick = async () => {
+  try {
+    const r = await api('/api/patterns?kind=' + btn.dataset.p);
+    if (!r.items.length) { clearHighlight(); out(''); return status('Nothing found for this pattern yet.'); }
+    const addrs = r.items.flatMap(i => i.wallets);
+    highlight(addrs, r.items.flatMap(i => i.edges || []));
+    status(r.title);
+    out(r.items.map(i => `<b>${i.label}</b>\n` + i.wallets.map(w => `  <span class="addr" onclick="focusNode('${w}')">${short(w)}</span>`).join('\n')).join('\n\n'));
+  } catch (e) { status(e.message); }
+});
+
+$('cypherBtn').onclick = async () => {
+  try {
+    const r = await post('/api/cypher', { query: $('cypher').value });
+    out(JSON.stringify(r, null, 2));
+    status('Query ran inside the embedded Relate engine.');
+  } catch (e) { status(e.message); }
+};
+
+loadGraph().catch(e => status(e.message));
+</script>
+</body>
+</html>

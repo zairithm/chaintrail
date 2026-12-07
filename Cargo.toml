@@ -1,0 +1,17 @@
+[package]
+name = "chaintrail"
+version = "0.1.0"
+edition = "2024"
+description = "Follow the money on Solana: wallet fund-flow forensics on an embedded Relate graph."
+license = "MIT"
+repository = "https://github.com/zairithm/chaintrail"
+
+[dependencies]
+relate = "1.5"
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+clap = { version = "4", features = ["derive", "env"] }
+anyhow = "1"
