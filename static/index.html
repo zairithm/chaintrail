@@ -79,6 +79,30 @@
   .step:first-child { border-top:0; }
   .amt { margin-left:auto; background:var(--hot-soft); color:#b3361b; border-radius:var(--pill); padding:2px 9px; font-size:12px; font-weight:600; white-space:nowrap; }
 
+  /* Token launch */
+  .card.hero { border-color:#bcd3ff; background:linear-gradient(180deg,#f4f8ff,#fff 60%); }
+  .recent { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  .recent button { width:auto; margin:0; padding:5px 11px; font:500 11.5px var(--mono); border-radius:var(--pill); }
+  .verdict { border-radius:var(--radius); padding:16px 18px; margin-bottom:12px; border:1px solid; }
+  .verdict.high { background:#fff0eb; border-color:#ffc2b0; color:#8a2410; }
+  .verdict.medium { background:#fff8e6; border-color:#ffe08a; color:#6b4b00; }
+  .verdict.low { background:var(--mint); border-color:#b6e8a6; color:var(--mint-ink); }
+  .verdict .risk { font-size:12px; font-weight:700; letter-spacing:.8px; text-transform:uppercase; }
+  .verdict .big { font-size:30px; font-weight:700; line-height:1.1; margin:4px 0 2px; color:inherit; }
+  .verdict ul { margin:10px 0 0; padding-left:18px; font-size:13px; }
+  .flag { display:inline-block; font-size:10.5px; font-weight:600; border-radius:6px; padding:1px 6px; margin:1px 2px 1px 0; background:#ffe3da; color:#9a2c12; white-space:nowrap; }
+  .flag.soft { background:var(--primary-soft); color:var(--navy); }
+  .cluster { cursor:pointer; }
+  .cluster:hover { border-color:var(--hot); }
+  .answer { font-size:14px; }
+  .answer h1,.answer h2,.answer h3 { font-size:15px; margin:10px 0 4px; color:var(--ink); }
+  .answer ul { padding-left:18px; margin:6px 0; }
+  .answer code { background:var(--surface); padding:1px 5px; border-radius:5px; font-size:12px; }
+  details.q summary { cursor:pointer; color:var(--muted); font-size:12.5px; margin-top:10px; }
+  details.q pre { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:8px; font:11.5px var(--mono); white-space:pre-wrap; }
+  #back { left:18px; bottom:18px; padding:4px; display:none; }
+  #back button { margin:0; width:auto; padding:8px 16px; }
+
   /* Canvas */
   main { flex:1; position:relative; background:var(--surface);
          background-image:radial-gradient(#d6deee 1px, transparent 1px); background-size:22px 22px; }
@@ -104,10 +128,19 @@
   <span class="chip">Solana · Fund-flow forensics</span>
   <h1>Follow the money with <b>ChainTrail</b></h1>
   <p class="lede">Turn wallet history into a graph of who paid whom, then trace trails and spot suspicious patterns.</p>
-  <div class="banner">Runs on an embedded <b>Relate</b> graph — no database server, the whole investigation is one <code>.rl</code> file.</div>
+  <div class="banner" id="banner">Runs on an embedded <b>Relate</b> graph — no database server, the whole investigation is one <code>.rl</code> file.</div>
+
+  <section class="card hero">
+    <h2><span class="n">1</span>Check a token launch</h2>
+    <p class="hint">Paste a new pump.fun token. ChainTrail checks whether its first buyers are secretly connected — one operator, many wallets.</p>
+    <label for="mint">Token mint address</label>
+    <input id="mint" placeholder="e.g. 6pgb…pump" autocomplete="off" spellcheck="false">
+    <button id="scanBtn" class="primary">Scan the launch</button>
+    <div id="recent" class="recent"></div>
+  </section>
 
   <section class="card">
-    <h2><span class="n">1</span>Investigate a wallet</h2>
+    <h2><span class="n">2</span>Investigate a wallet</h2>
     <p class="hint">Pull recent transactions, then expand to the busiest counterparties.</p>
     <label for="seed">Wallet address</label>
     <input id="seed" placeholder="e.g. 5tzF…uAi9" autocomplete="off" spellcheck="false">
@@ -121,7 +154,7 @@
   </section>
 
   <section class="card">
-    <h2><span class="n">2</span>Find the trail</h2>
+    <h2><span class="n">3</span>Find the trail</h2>
     <p class="hint">Click a node to set <b>From</b>, shift-click to set <b>To</b>.</p>
     <label for="from">From</label>
     <input id="from" placeholder="Click a node" spellcheck="false">
@@ -131,7 +164,7 @@
   </section>
 
   <section class="card">
-    <h2><span class="n">3</span>Spot patterns</h2>
+    <h2><span class="n">4</span>Spot patterns</h2>
     <p class="hint">Leads worth a closer look — not verdicts.</p>
     <div class="grid2">
       <button class="secondary" data-p="cycles">🔁 Round-trips<small>Money that comes back</small></button>
@@ -142,7 +175,14 @@
   </section>
 
   <section class="card">
-    <h2><span class="n">4</span>Ask the graph</h2>
+    <h2><span class="n">5</span>Ask in plain English <span class="chip" style="margin-left:auto">AI</span></h2>
+    <p class="hint">Claude writes the Cypher, runs it on your graph and explains what it found.</p>
+    <textarea id="question" aria-label="Question" style="height:72px;font-family:var(--font)">Which wallet funded the most early buyers, and what else did it do?</textarea>
+    <button id="askBtn" class="secondary">Investigate with AI</button>
+  </section>
+
+  <section class="card">
+    <h2><span class="n">6</span>Ask the graph in Cypher</h2>
     <p class="hint">Read-only Cypher, run inside the embedded engine.</p>
     <textarea id="cypher" spellcheck="false" aria-label="Cypher query">MATCH (a:Wallet)-[t:TRANSFER]->(b:Wallet)
 RETURN t.asset AS asset, count(*) AS transfers, round(sum(t.amount), 4) AS volume
@@ -162,7 +202,8 @@ ORDER BY transfers DESC LIMIT 10</textarea>
     <button id="zfit" title="Fit graph" aria-label="Fit graph">⤢</button>
   </div>
   <div id="empty"><div class="box"><h3>No wallets yet</h3>Paste a Solana address on the left and pull its history — or load the sample with <code>chaintrail demo</code>.</div></div>
-  <div id="legend" class="float"><i style="background:var(--investigated)"></i>investigated <i style="background:#7fa8ff"></i>counterparty <i style="background:var(--hot)"></i>trail / pattern</div>
+  <div id="back" class="float"><button id="backBtn" class="secondary">← Back to the full graph</button></div>
+  <div id="legend" class="float"></div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -173,7 +214,14 @@ const status = (t, err) => { $('status').textContent = t || ''; $('status').clas
 const out = html => $('out').innerHTML = html;
 const link = a => `<span class="addr" onclick="focusNode('${esc(a)}')" title="${esc(a)}">${esc(short(a))}</span>`;
 
+// Browser build (`chaintrail export`): the API is answered by Relate WASM in this tab.
+const staticApi = window.CT_STATIC ? new Promise((res, rej) => { window.ctResolve = res; window.ctReject = rej; }) : null;
+if (window.CT_STATIC) {
+  const m = document.createElement('script'); m.type = 'module'; m.src = 'relate-api.js'; document.head.appendChild(m);
+}
+
 async function api(path, opts) {
+  if (staticApi) return (await staticApi)(path, opts);
   if (location.protocol === 'file:')
     throw new Error('This is the raw HTML file. Start the app with `chaintrail serve` and open http://127.0.0.1:3000.');
   const r = await fetch(path, opts);
@@ -203,6 +251,17 @@ const cy = cytoscape({
     { selector: '.hot', style: { 'background-color': '#ff5a36', 'border-color': '#ffd9cf', 'line-color': '#ff5a36', 'target-arrow-color': '#ff5a36',
         'z-index': 10, 'color': '#1d1d1d', 'font-weight': 600 } },
     { selector: '.faded', style: { 'opacity': .14 } },
+    { selector: 'node.token', style: { 'shape': 'star', 'background-color': '#ffb020', 'border-color': '#fff3d6', 'border-width': 4,
+        'width': 64, 'height': 64, 'label': 'data(short)', 'font-weight': 700, 'color': '#5a3d00' } },
+    { selector: 'node.buyer', style: { 'width': 'mapData(pct, 0, 5, 16, 58)', 'height': 'mapData(pct, 0, 5, 16, 58)', 'background-color': '#7fa8ff' } },
+    { selector: 'node.sus', style: { 'background-color': '#ff5a36', 'border-color': '#ffd9cf' } },
+    { selector: 'node.funder', style: { 'shape': 'round-rectangle', 'width': 22, 'height': 22, 'background-color': '#8a93a8' } },
+    { selector: 'node.creator', style: { 'background-color': '#3b2db8', 'border-color': '#c6befc', 'border-width': 4 } },
+    { selector: 'edge.bought', style: { 'line-color': '#d5dcea', 'target-arrow-color': '#d5dcea', 'width': 1.2, 'label': '' } },
+    { selector: 'edge.funded', style: { 'line-color': '#8a93a8', 'target-arrow-color': '#8a93a8', 'width': 2, 'label': 'funded', 'font-size': 7 } },
+    { selector: 'edge.funded.sus', style: { 'line-color': '#ff5a36', 'target-arrow-color': '#ff5a36', 'width': 3 } },
+    { selector: 'edge.transfer', style: { 'line-color': '#ff5a36', 'target-arrow-color': '#ff5a36', 'line-style': 'dashed', 'width': 2.5, 'label': 'sent money' } },
+    { selector: 'edge.created', style: { 'line-color': '#3b2db8', 'target-arrow-color': '#3b2db8', 'width': 2.5, 'label': 'created' } },
     { selector: 'node:selected', style: { 'border-width': 5, 'border-color': '#116dff' } },
   ],
   wheelSensitivity: 0.3,
@@ -288,6 +347,139 @@ document.querySelectorAll('[data-p]').forEach(btn => btn.onclick = () => busy(bt
     <div style="display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:8px">${i.wallets.map(link).join('')}</div></div>`).join(''));
 }));
 
+const LEGEND_WALLET = '<i style="background:var(--investigated)"></i>investigated <i style="background:#7fa8ff"></i>counterparty <i style="background:var(--hot)"></i>trail / pattern';
+const LEGEND_TOKEN = '<i style="background:#ffb020"></i>token <i style="background:var(--investigated)"></i>creator <i style="background:var(--hot)"></i>linked buyer <i style="background:#7fa8ff"></i>other buyer <i style="background:#8a93a8;border-radius:3px"></i>funder';
+$('legend').innerHTML = LEGEND_WALLET;
+
+// ---------- Token launch ----------
+let tokenMode = false;
+const pctFmt = v => (v == null ? '–' : (+v).toLocaleString(undefined, {maximumFractionDigits: 2}) + '%');
+
+function renderTokenGraph(r) {
+  tokenMode = true;
+  $('legend').innerHTML = LEGEND_TOKEN;
+  $('back').style.display = 'block';
+  $('empty').style.display = 'none';
+  cy.elements().remove();
+  const sus = new Set(r.buyers.filter(b => b.suspicious).map(b => b.address));
+  const els = [{ data: { id: r.mint, short: 'TOKEN ' + short(r.mint), level: 3 }, classes: 'token' }];
+  const have = new Set([r.mint]);
+  r.buyers.forEach(b => {
+    have.add(b.address);
+    els.push({ data: { id: b.address, short: `#${b.rank} ${short(b.address)}`, pct: +b.pct || 0, level: 2 },
+               classes: 'buyer' + (sus.has(b.address) ? ' sus' : '') + (b.address === r.creator ? ' creator' : '') });
+    els.push({ data: { id: 'b-' + b.address, source: b.address, target: r.mint }, classes: 'bought' });
+  });
+  if (r.creator && !have.has(r.creator)) {
+    have.add(r.creator);
+    els.push({ data: { id: r.creator, short: 'creator ' + short(r.creator), level: 2 }, classes: 'creator' });
+  }
+  if (r.creator) els.push({ data: { id: 'c-' + r.creator, source: r.creator, target: r.mint }, classes: 'created' });
+  r.edges.forEach((e, i) => {
+    if (!have.has(e.from)) { have.add(e.from); els.push({ data: { id: e.from, short: short(e.from), level: 1 }, classes: 'funder' }); }
+    if (!have.has(e.to)) return;
+    els.push({ data: { id: 'x' + i, source: e.from, target: e.to }, classes: e.kind + (sus.has(e.to) ? ' sus' : '') });
+  });
+  cy.add(els);
+  cy.layout({ name: 'concentric', concentric: n => n.data('level') || 1, levelWidth: () => 1, minNodeSpacing: 18, padding: 50, animate: false }).run();
+  $('stats').innerHTML = `Launch of <b>${esc(short(r.mint))}</b> · <b>${r.buyers.length}</b> early buyers · <b>${sus.size}</b> linked`;
+}
+
+function renderTokenReport(r) {
+  const n = (r.buyers || []).length;
+  const risk = r.risk || 'low';
+  out(`<div class="verdict ${risk}">
+      <div class="risk">${risk} risk</div>
+      <div class="big">${pctFmt(r.flagged_pct)}</div>
+      <div>of the supply was bought at launch by wallets that are linked to each other or to the creator
+        (early buyers took ${pctFmt(r.early_pct)} in total).</div>
+      <ul>${r.reasons.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+    </div>
+    ${r.clusters.map((c, i) => `<div class="card cluster" data-c="${i}"><div class="sub">${esc(c.title)}</div>
+       ${c.funder ? `<div style="font-size:12.5px;margin-top:4px">Source: ${link(c.funder)}</div>` : ''}
+       <div style="display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:6px">${c.wallets.map(link).join('')}</div></div>`).join('')}
+    <div class="card"><div class="sub">First ${n} buyers</div>
+      <table><tr><th>#</th><th>Wallet</th><th>% supply</th><th>Signals</th></tr>
+      ${r.buyers.map(b => `<tr><td>${b.rank}</td><td>${link(b.address)}</td><td class="num">${pctFmt(b.pct)}</td>
+        <td>${(b.flags || []).map(f => `<span class="flag ${f === 'fresh wallet' ? 'soft' : ''}">${esc(f)}</span>`).join('') || (b.traced ? '' : '<span style="color:var(--muted);font-size:11px">not traced</span>')}</td></tr>`).join('')}</table>
+      <button class="secondary" id="explainBtn">Explain this launch with AI</button></div>`);
+  document.querySelectorAll('.cluster').forEach(el => el.onclick = () => {
+    const c = r.clusters[+el.dataset.c];
+    const ws = c.wallets.concat(c.funder ? [c.funder] : []);
+    const pairs = r.edges.filter(e => ws.includes(e.from) && ws.includes(e.to)).map(e => [e.from, e.to]);
+    tokenHighlight(ws.concat([r.mint]), pairs);
+  });
+  $('explainBtn').onclick = () => {
+    $('question').value = `Explain the launch of token ${r.mint}: are the early buyers connected, who is behind them, and how risky is it for a new buyer?`;
+    $('askBtn').click();
+  };
+}
+function tokenHighlight(ids, pairs) {
+  cy.elements().addClass('faded').removeClass('hot');
+  const set = new Set(ids);
+  cy.nodes().filter(n => set.has(n.id())).removeClass('faded');
+  cy.edges().filter(e => set.has(e.source().id()) && set.has(e.target().id())).removeClass('faded');
+  cy.animate({ fit: { eles: cy.nodes().not('.faded'), padding: 80 } }, { duration: 400 });
+}
+
+async function showToken(mint) {
+  const r = await api('/api/token?mint=' + encodeURIComponent(mint));
+  $('mint').value = mint;
+  renderTokenGraph(r);
+  renderTokenReport(r);
+  status(r.complete ? 'Launch analysis' : 'Launch analysis (partial — token history too long to reach its first transaction)');
+}
+async function loadRecent() {
+  const t = await api('/api/tokens');
+  $('recent').innerHTML = t.length ? '<span style="font-size:12px;color:var(--muted);align-self:center">Scanned:</span>' +
+    t.map(x => `<button class="secondary" data-mint="${esc(x.mint)}" title="${esc(x.mint)}">${esc(short(x.mint))}</button>`).join('') : '';
+  document.querySelectorAll('[data-mint]').forEach(b => b.onclick = () => showToken(b.dataset.mint).catch(e => status(e.message, true)));
+}
+
+$('scanBtn').onclick = () => busy($('scanBtn'), async () => {
+  const mint = $('mint').value.trim();
+  if (!mint) return status('Paste a token mint address first.', true);
+  status('Scanning the launch… this reads ~100 transactions from the public RPC (about 2 minutes).');
+  const poll = setInterval(async () => {
+    try { const p = await api('/api/progress'); if (p.message) status(p.message + ' (public RPC, about 2 minutes in total)'); } catch {}
+  }, 1500);
+  try {
+    const r = await post('/api/token/scan', { mint });
+    renderTokenGraph(r); renderTokenReport(r);
+    status('Launch scanned and stored in the Relate graph.');
+    loadRecent();
+  } finally { clearInterval(poll); }
+});
+$('backBtn').onclick = () => { tokenMode = false; $('legend').innerHTML = LEGEND_WALLET; $('back').style.display = 'none'; out(''); status(''); loadGraph(); };
+
+// ---------- Ask in English ----------
+function md(text) {
+  const inline = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\b([1-9A-HJ-NP-Za-km-z]{32,44})\b/g, a => `<span class="addr" onclick="focusNode('${a}')" title="${a}">${short(a)}</span>`);
+  let html = '', list = false;
+  for (const line of text.split('\n')) {
+    const li = line.match(/^\s*[-*]\s+(.*)/), h = line.match(/^#{1,4}\s+(.*)/);
+    if (li) { if (!list) { html += '<ul>'; list = true; } html += `<li>${inline(li[1])}</li>`; continue; }
+    if (list) { html += '</ul>'; list = false; }
+    if (h) html += `<h3>${inline(h[1])}</h3>`; else if (line.trim()) html += `<p style="margin:6px 0">${inline(line)}</p>`;
+  }
+  return html + (list ? '</ul>' : '');
+}
+$('askBtn').onclick = () => busy($('askBtn'), async () => {
+  const question = $('question').value.trim();
+  if (!question) return status('Type a question first.', true);
+  status('Claude is querying the graph… (usually 20–60 seconds)');
+  const context = tokenMode ? `Viewing the launch analysis of token ${$('mint').value.trim()}` :
+                  ($('from').value ? `Selected wallet ${$('from').value}` : '');
+  const r = await post('/api/ask', { question, context });
+  const found = (r.answer.match(/[1-9A-HJ-NP-Za-km-z]{32,44}/g) || []).filter(a => cy.$id(a).length);
+  if (found.length) (tokenMode ? tokenHighlight(found, []) : highlight(found, []));
+  out(`<div class="card answer">${md(r.answer)}
+    <details class="q"><summary>${r.queries.length} Cypher quer${r.queries.length === 1 ? 'y' : 'ies'} Claude ran on the Relate graph</summary>
+    ${r.queries.map(q => `<pre>${esc(q.cypher)}\n→ ${q.error ? 'error' : q.rows + ' row(s)'}</pre>`).join('')}</details></div>`);
+  status('Answered by Claude from your local graph');
+});
+
 $('cypherBtn').onclick = () => busy($('cypherBtn'), async () => {
   const r = await post('/api/cypher', { query: $('cypher').value });
   const cols = r.columns || [];
@@ -297,7 +489,11 @@ $('cypherBtn').onclick = () => busy($('cypherBtn'), async () => {
   status(`${(r.rows || []).length} row(s) · ran inside the embedded Relate engine`);
 });
 
+if (window.CT_STATIC) {
+  $('banner').innerHTML = '<b>Live demo, no install:</b> Relate is running inside this browser tab (WebAssembly) on a real mainnet case. Click a scanned token below to start. Scanning new tokens and AI questions need the local app.';
+}
 loadGraph().catch(e => status(e.message, true));
+loadRecent().catch(() => {});
 </script>
 </body>
 </html>

@@ -10,6 +10,7 @@ use anyhow::{Result, anyhow};
 use relate::{Connection, Database};
 use serde_json::{Map, Value, json};
 
+use crate::queries as q;
 use crate::solana::ParsedTx;
 
 pub type Row = Map<String, Value>;
@@ -110,61 +111,28 @@ impl Graph {
              ORDER BY n DESC LIMIT $lim",
             json!({"a": address, "lim": n as i64}),
         )?;
-        Ok(rows.iter().filter_map(|r| r["address"].as_str().map(String::from)).collect())
+        Ok(rows
+            .iter()
+            .filter_map(|r| r["address"].as_str().map(String::from))
+            .collect())
     }
 
     /// Whole graph, with parallel transfers collapsed per (from, to, asset).
     pub fn snapshot(&mut self) -> Result<Value> {
-        let nodes = self.run(
-            "MATCH (w:Wallet)
-             OPTIONAL MATCH (w)-[t:TRANSFER]-()
-             WITH w, count(t) AS degree
-             WHERE degree > 0
-             RETURN w.address AS address, coalesce(w.ingested, false) AS ingested, degree",
-            json!({}),
-        )?;
-        let edges = self.run(
-            "MATCH (a:Wallet)-[t:TRANSFER]->(b:Wallet)
-             RETURN a.address AS from, b.address AS to, t.asset AS asset,
-                    round(sum(t.amount), 6) AS amount, count(t) AS count",
-            json!({}),
-        )?;
+        let nodes = self.run(q::SNAPSHOT_NODES, json!({}))?;
+        let edges = self.run(q::SNAPSHOT_EDGES, json!({}))?;
         Ok(json!({"nodes": nodes, "edges": edges}))
     }
 
     pub fn insights(&mut self, address: &str) -> Result<Value> {
-        let flows = self.run(
-            "MATCH (w:Wallet {address: $a})-[t:TRANSFER]-(o:Wallet)
-             WITH t.asset AS asset,
-                  CASE WHEN startNode(t) = w THEN t.amount ELSE 0.0 END AS out_amt,
-                  CASE WHEN endNode(t) = w THEN t.amount ELSE 0.0 END AS in_amt
-             RETURN asset, round(sum(in_amt), 6) AS inflow, round(sum(out_amt), 6) AS outflow
-             ORDER BY inflow + outflow DESC",
-            json!({"a": address}),
-        )?;
-        let counterparties = self.run(
-            "MATCH (w:Wallet {address: $a})-[t:TRANSFER]-(o:Wallet)
-             WITH o, t.asset AS asset,
-                  CASE WHEN startNode(t) = w THEN t.amount ELSE 0.0 END AS sent,
-                  CASE WHEN endNode(t) = w THEN t.amount ELSE 0.0 END AS received
-             RETURN o.address AS address, asset, round(sum(sent), 6) AS sent,
-                    round(sum(received), 6) AS received, count(*) AS transfers
-             ORDER BY transfers DESC LIMIT 12",
-            json!({"a": address}),
-        )?;
+        let flows = self.run(q::INSIGHT_FLOWS, json!({"a": address}))?;
+        let counterparties = self.run(q::INSIGHT_COUNTERPARTIES, json!({"a": address}))?;
         Ok(json!({"address": address, "flows": flows, "counterparties": counterparties}))
     }
 
     /// Shortest money trail. Tries the direction money moved first, then any direction.
     pub fn trail(&mut self, from: &str, to: &str) -> Result<Value> {
-        for (directed, q) in [
-            (true, "MATCH p = SHORTEST 1 (a:Wallet {address: $from})-[:TRANSFER]->{1,6}(b:Wallet {address: $to})
-                    RETURN [n IN nodes(p) | n.address] AS path,
-                           [r IN relationships(p) | {from: startNode(r).address, to: endNode(r).address, asset: r.asset, amount: r.amount}] AS steps"),
-            (false, "MATCH p = SHORTEST 1 (a:Wallet {address: $from})-[:TRANSFER]-{1,6}(b:Wallet {address: $to})
-                    RETURN [n IN nodes(p) | n.address] AS path,
-                           [r IN relationships(p) | {from: startNode(r).address, to: endNode(r).address, asset: r.asset, amount: r.amount}] AS steps"),
-        ] {
+        for (directed, q) in [(true, q::TRAIL_DIRECTED), (false, q::TRAIL_ANY)] {
             let rows = self.run(q, json!({"from": from, "to": to}))?;
             if let Some(r) = rows.into_iter().next() {
                 return Ok(json!({"directed": directed, "path": r["path"], "steps": r["steps"]}));
@@ -177,33 +145,19 @@ impl Graph {
         let (title, rows) = match kind {
             "cycles" => (
                 "Round-trips: money that leaves a wallet and comes back to it (2–4 hops)",
-                self.run(
-                    "MATCH p = (a:Wallet)-[:TRANSFER]->{2,4}(a)
-                     WITH a, p ORDER BY length(p) LIMIT 25
-                     RETURN 'Round-trip through ' + toString(length(p)) + ' hops' AS label,
-                            [n IN nodes(p) | n.address] AS wallets,
-                            [r IN relationships(p) | [startNode(r).address, endNode(r).address]] AS edges
-                     LIMIT 8",
-                    json!({}),
-                )?,
+                self.run(q::PATTERN_CYCLES, json!({}))?,
             ),
             "fan_out" => (
                 "Fan-out: one wallet paying many distinct wallets (airdrops, payouts, sybil funding)",
                 self.fan("out")?,
             ),
-            "fan_in" => ("Fan-in: many wallets paying into one (collectors, exchange deposit addresses)", self.fan("in")?),
+            "fan_in" => (
+                "Fan-in: many wallets paying into one (collectors, exchange deposit addresses)",
+                self.fan("in")?,
+            ),
             "shared_funders" => (
                 "Shared funders: wallets whose SOL came from the same source — a common sign of one operator behind many wallets",
-                self.run(
-                    "MATCH (src:Wallet)-[t:TRANSFER {asset: 'SOL'}]->(w:Wallet)
-                     WITH src, collect(DISTINCT w.address) AS funded
-                     WHERE size(funded) >= 3
-                     RETURN 'Funder of ' + toString(size(funded)) + ' wallets' AS label,
-                            [src.address] + funded AS wallets,
-                            [f IN funded | [src.address, f]] AS edges
-                     ORDER BY size(funded) DESC LIMIT 6",
-                    json!({}),
-                )?,
+                self.run(q::PATTERN_SHARED_FUNDERS, json!({}))?,
             ),
             other => return Err(anyhow!("unknown pattern '{other}'")),
         };
@@ -212,21 +166,9 @@ impl Graph {
 
     fn fan(&mut self, dir: &str) -> Result<Vec<Row>> {
         let q = if dir == "out" {
-            "MATCH (a:Wallet)-[:TRANSFER]->(b:Wallet)
-             WITH a AS hub, collect(DISTINCT b.address) AS others
-             WHERE size(others) >= 4
-             RETURN 'Pays ' + toString(size(others)) + ' wallets' AS label,
-                    [hub.address] + others AS wallets,
-                    [o IN others | [hub.address, o]] AS edges
-             ORDER BY size(others) DESC LIMIT 6"
+            q::PATTERN_FAN_OUT
         } else {
-            "MATCH (b:Wallet)-[:TRANSFER]->(a:Wallet)
-             WITH a AS hub, collect(DISTINCT b.address) AS others
-             WHERE size(others) >= 4
-             RETURN 'Receives from ' + toString(size(others)) + ' wallets' AS label,
-                    [hub.address] + others AS wallets,
-                    [o IN others | [o, hub.address]] AS edges
-             ORDER BY size(others) DESC LIMIT 6"
+            q::PATTERN_FAN_IN
         };
         self.run(q, json!({}))
     }
@@ -239,7 +181,11 @@ impl Graph {
              RETURN wallets, txs, count(r) AS transfers",
             json!({}),
         )?;
-        Ok(rows.into_iter().next().map(Value::Object).unwrap_or(json!({})))
+        Ok(rows
+            .into_iter()
+            .next()
+            .map(Value::Object)
+            .unwrap_or(json!({})))
     }
 }
 
@@ -258,8 +204,14 @@ mod tests {
             signer: transfers[0].0.into(),
             transfers: transfers
                 .iter()
-                .map(|(f, t, a, n)| Transfer { from: (*f).into(), to: (*t).into(), asset: (*a).into(), amount: *n })
+                .map(|(f, t, a, n)| Transfer {
+                    from: (*f).into(),
+                    to: (*t).into(),
+                    asset: (*a).into(),
+                    amount: *n,
+                })
                 .collect(),
+            token_deltas: Vec::new(),
         }
     }
 
@@ -271,9 +223,11 @@ mod tests {
         g.add_tx(&tx("s3", &[("C", "A", "USDC", 50.0)])).unwrap();
         // F funds four wallets with SOL (shared funder / fan-out)
         for (i, w) in ["W1", "W2", "W3", "W4"].iter().enumerate() {
-            g.add_tx(&tx(&format!("f{i}"), &[("F", w, "SOL", 0.05)])).unwrap();
+            g.add_tx(&tx(&format!("f{i}"), &[("F", w, "SOL", 0.05)]))
+                .unwrap();
             // and each pays into collector H (fan-in)
-            g.add_tx(&tx(&format!("h{i}"), &[(w, "H", "USDC", 10.0)])).unwrap();
+            g.add_tx(&tx(&format!("h{i}"), &[(w, "H", "USDC", 10.0)]))
+                .unwrap();
         }
         g.mark_ingested("A").unwrap();
         g
@@ -320,7 +274,13 @@ mod tests {
     fn insights_split_in_and_out() {
         let mut g = sample();
         let i = g.insights("B").unwrap();
-        let sol = i["flows"].as_array().unwrap().iter().find(|f| f["asset"] == "SOL").unwrap().clone();
+        let sol = i["flows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["asset"] == "SOL")
+            .unwrap()
+            .clone();
         assert_eq!(sol["inflow"], 1.0);
         assert_eq!(sol["outflow"], 0.9);
         assert_eq!(g.top_counterparties("A", 5).unwrap().len(), 2);

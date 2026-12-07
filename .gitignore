@@ -1,6 +1,6 @@
-/target
-/target-test
 *.rl
 *.rl.*
 .relate.*
+/target
+/target-test
 SUBMISSION-DRAFT.md

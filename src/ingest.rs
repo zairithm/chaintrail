@@ -39,7 +39,10 @@ pub async fn ingest(
             if !seen.insert(wallet.clone()) {
                 continue;
             }
-            eprintln!("[hop {hop}] {wallet}: fetching up to {} transactions", opts.limit);
+            eprintln!(
+                "[hop {hop}] {wallet}: fetching up to {} transactions",
+                opts.limit
+            );
             let sigs = rpc.signatures(&wallet, opts.limit).await?;
             for sig in sigs {
                 if graph.lock().unwrap().has_tx(&sig)? {

@@ -16,7 +16,7 @@ pub struct Rpc {
 }
 
 /// One value moving from one wallet to another inside a transaction.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Transfer {
     pub from: String,
     pub to: String,
@@ -24,7 +24,15 @@ pub struct Transfer {
     pub amount: f64,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+/// How much of one SPL token an owner gained (+) or lost (-) in a transaction.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct TokenDelta {
+    pub owner: String,
+    pub mint: String,
+    pub delta: f64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ParsedTx {
     pub signature: String,
     pub slot: i64,
@@ -33,6 +41,9 @@ pub struct ParsedTx {
     pub ok: bool,
     pub signer: String,
     pub transfers: Vec<Transfer>,
+    /// Raw per-owner token balance changes (by mint address).
+    #[serde(default)]
+    pub token_deltas: Vec<TokenDelta>,
 }
 
 impl Rpc {
@@ -88,7 +99,10 @@ impl Rpc {
     /// Most recent successful transaction signatures for an address.
     pub async fn signatures(&self, address: &str, limit: usize) -> Result<Vec<String>> {
         let res = self
-            .call("getSignaturesForAddress", json!([address, {"limit": limit.min(1000)}]))
+            .call(
+                "getSignaturesForAddress",
+                json!([address, {"limit": limit.min(1000)}]),
+            )
             .await?;
         Ok(res
             .as_array()
@@ -99,6 +113,75 @@ impl Rpc {
                     .collect()
             })
             .unwrap_or_default())
+    }
+
+    /// The oldest successful signatures for an address, oldest first, by paging
+    /// backwards up to `max_pages` × 1000. Returns `(signatures, reached_genesis)`.
+    pub async fn oldest_signatures(
+        &self,
+        address: &str,
+        max_pages: usize,
+    ) -> Result<(Vec<String>, bool)> {
+        let mut all: Vec<(String, bool)> = Vec::new();
+        let mut before: Option<String> = None;
+        for _ in 0..max_pages {
+            let mut cfg = json!({"limit": 1000});
+            if let Some(b) = &before {
+                cfg["before"] = json!(b);
+            }
+            let res = self
+                .call("getSignaturesForAddress", json!([address, cfg]))
+                .await?;
+            let page = res.as_array().cloned().unwrap_or_default();
+            for s in &page {
+                if let Some(sig) = s["signature"].as_str() {
+                    all.push((sig.to_string(), s["err"].is_null()));
+                }
+            }
+            if page.len() < 1000 {
+                all.reverse();
+                return Ok((all.into_iter().filter(|s| s.1).map(|s| s.0).collect(), true));
+            }
+            before = all.last().map(|s| s.0.clone());
+        }
+        all.reverse();
+        Ok((
+            all.into_iter().filter(|s| s.1).map(|s| s.0).collect(),
+            false,
+        ))
+    }
+
+    /// The program that owns each address (`None` if the account does not exist).
+    /// Wallets are owned by the System Program; pools and bonding curves are not.
+    pub async fn account_owners(
+        &self,
+        addresses: &[String],
+    ) -> Result<BTreeMap<String, Option<String>>> {
+        let mut out = BTreeMap::new();
+        for chunk in addresses.chunks(100) {
+            let res = self
+                .call(
+                    "getMultipleAccounts",
+                    json!([chunk, {"encoding": "base64", "dataSlice": {"offset": 0, "length": 0}}]),
+                )
+                .await?;
+            for (addr, acc) in chunk
+                .iter()
+                .zip(res["value"].as_array().into_iter().flatten())
+            {
+                out.insert(addr.clone(), acc["owner"].as_str().map(String::from));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Total supply of an SPL token, in UI units.
+    pub async fn token_supply(&self, mint: &str) -> Result<f64> {
+        let res = self.call("getTokenSupply", json!([mint])).await?;
+        res["value"]["uiAmountString"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| anyhow!("{mint} is not an SPL token mint"))
     }
 
     pub async fn transaction(&self, signature: &str) -> Result<Option<ParsedTx>> {
@@ -148,13 +231,18 @@ pub fn parse_transaction(signature: &str, tx: &Value) -> ParsedTx {
         }
     }
 
-    if let (Some(pre), Some(post)) = (meta["preBalances"].as_array(), meta["postBalances"].as_array()) {
+    if let (Some(pre), Some(post)) = (
+        meta["preBalances"].as_array(),
+        meta["postBalances"].as_array(),
+    ) {
         for (i, key) in keys.iter().enumerate() {
             if token_account_idx.contains(&i) {
                 continue;
             }
-            let (Some(a), Some(b)) = (pre.get(i).and_then(Value::as_i64), post.get(i).and_then(Value::as_i64))
-            else {
+            let (Some(a), Some(b)) = (
+                pre.get(i).and_then(Value::as_i64),
+                post.get(i).and_then(Value::as_i64),
+            ) else {
                 continue;
             };
             let mut d = b - a;
@@ -163,12 +251,17 @@ pub fn parse_transaction(signature: &str, tx: &Value) -> ParsedTx {
             }
             let sol = d as f64 / 1e9;
             if sol.abs() >= MIN_SOL {
-                *deltas.entry("SOL".into()).or_default().entry(key.clone()).or_default() += sol;
+                *deltas
+                    .entry("SOL".into())
+                    .or_default()
+                    .entry(key.clone())
+                    .or_default() += sol;
             }
         }
     }
 
     // SPL tokens: amount per (owner, mint), post minus pre.
+    let mut raw_tok: BTreeMap<(String, String), f64> = BTreeMap::new();
     let mut tok = |side: &str, sign: f64| {
         for b in meta[side].as_array().into_iter().flatten() {
             let (Some(owner), Some(mint)) = (b["owner"].as_str(), b["mint"].as_str()) else {
@@ -178,6 +271,9 @@ pub fn parse_transaction(signature: &str, tx: &Value) -> ParsedTx {
                 .as_str()
                 .and_then(|s| s.parse::<f64>().ok())
                 .unwrap_or(0.0);
+            *raw_tok
+                .entry((owner.to_string(), mint.to_string()))
+                .or_default() += sign * amt;
             *deltas
                 .entry(asset_name(mint))
                 .or_default()
@@ -191,10 +287,16 @@ pub fn parse_transaction(signature: &str, tx: &Value) -> ParsedTx {
     let mut transfers = Vec::new();
     for (asset, owners) in deltas {
         let eps = if asset == "SOL" { MIN_SOL } else { 1e-9 };
-        let mut senders: Vec<(String, f64)> =
-            owners.iter().filter(|(_, d)| **d < -eps).map(|(k, d)| (k.clone(), -d)).collect();
-        let mut receivers: Vec<(String, f64)> =
-            owners.iter().filter(|(_, d)| **d > eps).map(|(k, d)| (k.clone(), *d)).collect();
+        let mut senders: Vec<(String, f64)> = owners
+            .iter()
+            .filter(|(_, d)| **d < -eps)
+            .map(|(k, d)| (k.clone(), -d))
+            .collect();
+        let mut receivers: Vec<(String, f64)> = owners
+            .iter()
+            .filter(|(_, d)| **d > eps)
+            .map(|(k, d)| (k.clone(), *d))
+            .collect();
         senders.sort_by(|a, b| b.1.total_cmp(&a.1));
         receivers.sort_by(|a, b| b.1.total_cmp(&a.1));
         // Greedy matching of outflows to inflows.
@@ -228,6 +330,11 @@ pub fn parse_transaction(signature: &str, tx: &Value) -> ParsedTx {
         ok,
         signer: keys.first().cloned().unwrap_or_default(),
         transfers,
+        token_deltas: raw_tok
+            .into_iter()
+            .filter(|(_, d)| d.abs() > 1e-9)
+            .map(|((owner, mint), delta)| TokenDelta { owner, mint, delta })
+            .collect(),
     }
 }
 
@@ -261,7 +368,10 @@ mod tests {
         let p = parse_transaction("sig", &tx);
         assert_eq!(p.transfers.len(), 1);
         let t = &p.transfers[0];
-        assert_eq!((t.from.as_str(), t.to.as_str(), t.asset.as_str()), ("Alice", "Bob", "SOL"));
+        assert_eq!(
+            (t.from.as_str(), t.to.as_str(), t.asset.as_str()),
+            ("Alice", "Bob", "SOL")
+        );
         assert!((t.amount - 0.5).abs() < 1e-9);
     }
 
@@ -285,7 +395,10 @@ mod tests {
         let p = parse_transaction("sig2", &tx);
         assert_eq!(p.transfers.len(), 1);
         let t = &p.transfers[0];
-        assert_eq!((t.from.as_str(), t.to.as_str(), t.asset.as_str()), ("Alice", "Bob", "USDC"));
+        assert_eq!(
+            (t.from.as_str(), t.to.as_str(), t.asset.as_str()),
+            ("Alice", "Bob", "USDC")
+        );
         assert!((t.amount - 25.0).abs() < 1e-9);
     }
 }

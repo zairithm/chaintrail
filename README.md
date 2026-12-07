@@ -1,141 +1,185 @@
-# ⛓ ChainTrail — follow the money on Solana
+# ⛓ ChainTrail: who really bought that token?
 
-**ChainTrail turns a Solana wallet's history into a fund-flow graph you can explore, trace and question — powered by [Relate](https://relatedb.ai), Neo4j's embedded graph database.** It is one Rust binary with no database server to run.
+**ChainTrail is fund-flow forensics for Solana, built on [Relate](https://relatedb.ai), Neo4j's embedded graph database.** Paste a newly launched pump.fun token and ChainTrail checks whether its first buyers are secretly connected:
+- funded by the same wallet,
+- funded by the token's creator,
+- bundled into the creation block,
+- passing money between each other.
 
-![A shortest money trail highlighted across a real mainnet graph](docs/screenshots/2-trail.jpg)
+It reports how much of the supply those linked wallets grabbed at launch. That is the classic setup for a rug pull. You can also explore any wallet's money flows, trace trails between wallets, and ask questions in plain English.
 
-Paste a wallet address. ChainTrail pulls the wallet's recent transactions, works out who actually paid whom (SOL and SPL tokens), and then expands to the wallet's busiest counterparties. Everything lands in a Relate graph stored as a single `chaintrail.rl` file. From there you can:
+### ▶ Try it in 10 seconds, no install
 
-- **See the money move.** An interactive graph shows every wallet, with arrows sized by how often funds flowed.
-- **Find the trail.** Find the shortest path money took from wallet A to wallet B, in up to 6 hops, using Cypher `SHORTEST` path search.
-- **Spot patterns** that investigators look for:
-  - 🔁 **Round-trips:** funds that leave a wallet and come back (`(a)-[:TRANSFER]->{2,4}(a)`).
-  - 📤 **Fan-out:** one wallet paying many wallets (airdrops, payouts, sybil funding).
-  - 📥 **Fan-in:** many wallets paying into one (collectors, deposit addresses).
-  - 🧬 **Shared funders:** wallets whose SOL came from the same source, a classic sign of one operator behind many accounts.
-- **Ask anything in Cypher.** A read-only console runs queries straight against the embedded engine.
-- **Let an AI agent investigate.** The same `.rl` store can be served over MCP by `relate serve`, so Claude or any MCP client can query the graph on its own.
+**Live demo: https://zairithm.github.io/chaintrail/**
 
-> Built for the [Relate by Neo4j Hackathon](https://relate.devpost.com/), "Context, Connected": connected data helps people find the relationships that matter. On-chain money is a graph by nature, and Relate makes it a local, single-file graph.
+This is the full UI with Relate compiled to WebAssembly, running *inside your browser tab* on a real mainnet case. Click a scanned token under **1 · Check a token launch**.
+
+![Launch analysis: 26% of the supply was bought by linked wallets](docs/screenshots/launch-1-high-risk.jpg)
+
+| Token (real, Dec 2026) | Verdict | What the graph showed |
+| --- | --- | --- |
+| `C5s6…pump` | 🔴 **High**, 26% of supply in linked wallets | Two buyers funded by one wallet, two in the creation block, and buyers sending SOL to each other |
+| `4vbm…pump` | 🔴 **High**, 28% | Five buyers inside the creation block, one of them taking 13% of the supply |
+| `6pgb…pump` | 🟢 **Low**, 0.1% | No links between the early buyers |
 
 ---
 
-## Why a graph, and why Relate?
+## Who it's for
 
-"Did these 20 wallets get their SOL from the same place?" and "How did money get from A to B?" are relationship questions. They are painful in SQL and one line in Cypher:
+- **Traders** deciding whether to ape a fresh launch. "Who are the early holders, really?" is the question explorers can't answer quickly.
+- **Community moderators and KOLs** vetting tokens before they share them.
+- **Investigators** following stolen or rugged funds across wallets.
+
+Explorers show one transaction at a time. These questions are about *relationships*: who funded whom, and who is connected to whom. That is exactly what a graph database is for.
+
+## How Relate is used
+
+The whole investigation is a graph, and every feature is a Cypher query against it. Relate is the only database, and it runs in three places:
+
+| Where | Relate surface | What it does here |
+| --- | --- | --- |
+| Local app (`chaintrail serve`) | **Rust crate, embedded.** `relate::Database::open("chaintrail.rl")` | Ingest, launch analysis, trails, patterns and the console, all in-process. One investigation is one `.rl` file. |
+| Browser demo (`chaintrail export`) | **`@relate/relate-wasm`**, Relate compiled to WebAssembly | The exported case is loaded into an in-memory Relate database in the tab. The **exact same Cypher** runs there, read from [`docs/queries.json`](docs/queries.json), which is generated from [`src/queries.rs`](src/queries.rs). |
+| Any AI agent | **`relate serve --mcp`** | Serve the same `.rl` file over MCP and let Claude (or any MCP client) investigate it. |
+
+The built-in **Ask in plain English** box also uses the graph as context for Claude. Claude gets one tool, `run_cypher` (read-only). It writes its own queries against the Relate graph, checks the numbers, and returns a short case report. The UI shows every query it ran.
+
+### The graph
+
+```
+(:Wallet {address, pool, fresh, ingested})
+(:Wallet)-[:TRANSFER {asset, amount, signature, time}]->(:Wallet)
+(:Token {mint, supply, creator, created_slot})
+(:Wallet)-[:CREATED]->(:Token)
+(:Wallet)-[:BOUGHT {rank, slot, amount, pct}]->(:Token)
+(:Wallet)-[:SIGNED]->(:Tx {signature, slot, time})
+```
+
+### The launch checks are graph queries
 
 ```cypher
-// The shortest money trail between two wallets
-MATCH p = SHORTEST 1 (a:Wallet {address: $from})-[:TRANSFER]->{1,6}(b:Wallet {address: $to})
-RETURN [n IN nodes(p) | n.address] AS path
+// Buyers funded by the same wallet (one operator, many wallets)
+MATCH (t:Token {mint: $mint})<-[:BOUGHT]-(b:Wallet)<-[x:TRANSFER]-(f:Wallet)
+WHERE x.asset = 'SOL' AND coalesce(f.pool, false) = false AND f <> b
+WITH f, collect(DISTINCT b.address) AS buyers WHERE size(buyers) >= 2
+RETURN f.address AS funder, buyers
+
+// Buyers who got money from the creator, directly or through one hop.
+// A quantified path, skipping bonding curves and pools.
+MATCH (c:Wallet)-[:CREATED]->(t:Token {mint: $mint})
+MATCH p = (c)-[:TRANSFER]->{1,2}(b:Wallet)-[:BOUGHT]->(t)
+WHERE b <> c AND none(n IN nodes(p) WHERE coalesce(n.pool, false))
+RETURN DISTINCT b.address AS buyer
 ```
 
-Relate runs that query **in process**. There is no Neo4j server, no Docker and no signup. The whole investigation is one file you can copy, share, or open later with the `relate` CLI. ChainTrail uses Relate in three ways:
+The other checks follow the same pattern:
+- **Creation-block buys:** `b.slot = t.created_slot`.
+- **Buyer-to-buyer transfers:** `(a)-[:BOUGHT]->(t)<-[:BOUGHT]-(b), (a)-[:TRANSFER]->(b)`.
+- **Round-trips:** a quantified path with an inline filter, `(a)((x)-[:TRANSFER]->(y) WHERE NOT y.pool){2,4}(a)`.
 
-| Relate surface | How ChainTrail uses it |
-| --- | --- |
-| **Rust crate (embedded)** | `relate::Database::open("chaintrail.rl")`. Every ingest, trail search, pattern and insight is Cypher running inside the app process. |
-| **Single-file store (`.rl`)** | One investigation is one file, durable through Relate's WAL and checkpoints. |
-| **MCP / Bolt / HTTP server** | `relate serve` exposes the same file to AI agents over MCP, or to Neo4j Browser over Bolt. |
+**Scoring:** the share of total supply bought at launch by flagged wallets.
+- **High:** at least 15%, or at least 8% with two or more kinds of link.
+- **Medium:** at least 5%, or any link with at least 1%.
+- **Low:** everything else.
 
-## Graph model
+## Run it locally (about 1 minute)
 
-```
-(:Wallet {address, ingested})
-(:Tx {signature, slot, time, fee, ok})
-(:Wallet)-[:SIGNED]->(:Tx)
-(:Wallet)-[:TRANSFER {signature, asset, amount, time}]->(:Wallet)
-```
-
-### How transfers are derived
-
-ChainTrail does not trust instruction decoding alone. Swaps, CPIs and program-owned accounts make that unreliable. Instead, each transaction is diffed:
-
-1. **SOL:** `postBalances − preBalances` per account. The fee is added back to the fee payer, token accounts' rent lamports are ignored, and changes under 0.001 SOL are dropped as dust.
-2. **SPL tokens:** `postTokenBalances − preTokenBalances`, grouped by **owner wallet** rather than by token account, so USDC moves from wallet to wallet as you would expect.
-3. **Matching:** per asset, wallets that lost value are matched greedily to wallets that gained it. Each match becomes one `TRANSFER` relationship.
-
-The two unit tests in `src/solana.rs` pin this behaviour down.
-
-## Quick start
-
-**Requirements:** Rust 1.99+ (`rustup update stable`) and an internet connection to a Solana RPC.
+You need Rust 1.99 or newer (`rustup update stable`). No database or API key is needed for the core features.
 
 ```bash
-git clone https://github.com/zairithm/chaintrail
-cd chaintrail
-cargo run --release -- serve
+git clone https://github.com/zairithm/chaintrail && cd chaintrail
+cargo build --release
+
+# Load the bundled real mainnet case: 3 token launches plus a wallet neighbourhood, no network needed
+./target/release/chaintrail --db demo.rl demo
+for f in data/launch-demo*.json; do ./target/release/chaintrail --db demo.rl scan --file "$f" > /dev/null; done
+
+./target/release/chaintrail --db demo.rl serve
 # open http://127.0.0.1:3000
 ```
 
-Paste a wallet address into **Investigate a wallet** and click **Pull history into the graph**. With the default 2 hops × 25 transactions, the public RPC takes a minute or two.
+On Windows, use `target\release\chaintrail.exe`. To load the three launch files, run the `scan --file` line once per file.
 
-### Offline demo (no RPC needed)
+### Scan a live token
 
-A real mainnet sample is checked in at `data/demo.json`:
-
-```bash
-cargo run --release -- --db demo.rl demo
-cargo run --release -- --db demo.rl serve
-```
-
-### CLI
+Paste a pump.fun mint into **Check a token launch**, or use the CLI:
 
 ```bash
-# Pull a wallet and its 5 busiest counterparties' histories, 2 hops deep
-chaintrail ingest <WALLET> --depth 2 --limit 25 --fanout 5
-
-# Save what was fetched (to replay later with `chaintrail demo --file ...`)
-chaintrail ingest <WALLET> --save data/my-case.json
-
-# One-off Cypher
-chaintrail query "MATCH (w:Wallet) RETURN count(w) AS wallets"
+chaintrail scan <TOKEN_MINT>                 # prints the JSON report
+chaintrail scan <TOKEN_MINT> --save my.json  # also save the raw data for offline replay
 ```
 
-Global options: `--db <path>` (default `chaintrail.rl`, or `:memory:`), `--rpc <url>` (or `SOLANA_RPC_URL`), and `--rpc-delay-ms`. The public endpoint `api.mainnet-beta.solana.com` is rate-limited, so for bigger investigations use your own RPC URL (Helius, Triton, QuickNode and similar providers all work).
+A scan reads about 100 transactions from the public RPC, which takes about 2 minutes. Pass `--rpc <url>` or set `SOLANA_RPC_URL` to use a faster provider. Scans work best on tokens younger than a few thousand transactions. For older tokens ChainTrail cannot reach the first transaction, so it skips the creator and creation-block checks and says so.
 
-### Let an AI agent investigate (MCP)
-
-Stop the ChainTrail server first: Relate allows one writer per store. Then serve the investigation file over MCP:
+### Other commands
 
 ```bash
-relate serve --database ./chaintrail.rl --mcp 7475
+chaintrail ingest <WALLET> --depth 2 --limit 25   # pull a wallet and its busiest counterparties
+chaintrail query "MATCH (t:Token) RETURN t.mint"  # one-off Cypher
+chaintrail export --out docs                      # build the browser-only demo from your graph
 ```
 
-Point Claude, or any MCP client, at it and ask questions like *"Which wallets funded more than three others with SOL, and do any of them connect back to the seed?"* The agent writes the Cypher itself. You can also run `relate skill install` to teach your coding agent Relate's Cypher dialect.
+### Ask in plain English (optional)
+
+Run `ant auth login`, or set `ANTHROPIC_API_KEY`, then restart `serve`. Ask things like *"Which wallet funded the most early buyers, and what else did it do?"* or click **Explain this launch with AI**. The model is `claude-opus-5-5`. Its only tool is a read-only Cypher tool.
+
+### Hand the graph to any AI agent (MCP)
+
+Stop `chaintrail serve` first, because Relate allows one writer per store. Then serve the file and point your MCP client at it:
+
+```bash
+relate serve --database ./demo.rl --mcp 7475
+```
+
+## How transfers are derived
+
+ChainTrail diffs balances instead of trusting instruction decoding, so swaps, CPIs and bot routers are still captured.
+
+1. **SOL:** `post − pre` per account. The fee is added back to the fee payer, token-account rent is ignored, and dust under 0.001 SOL is dropped.
+2. **SPL tokens:** `post − pre`, grouped by **owner wallet**, not by token account.
+3. **Matching:** per asset, senders are matched greedily to receivers. Each match becomes a `TRANSFER`.
+4. **Launch buyers:** the buyer is the wallet that **signed and paid**, even when a bot routes the tokens to a different owner. Program-owned accounts (bonding curves, AMM vaults) are found with `getMultipleAccounts` and marked `pool: true`, so they never count as "funders".
 
 ## API
 
 | Method | Path | Returns |
 | --- | --- | --- |
-| `GET` | `/api/graph` | Every wallet and collapsed money flow, for the graph view |
-| `POST` | `/api/ingest` `{address, depth, limit}` | Ingest stats |
-| `GET` | `/api/insights?address=` | Inflow and outflow per asset, plus top counterparties |
-| `GET` | `/api/trail?from=&to=` | The shortest trail (directed first, then undirected) |
-| `GET` | `/api/patterns?kind=cycles\|fan_out\|fan_in\|shared_funders` | Pattern hits, with the wallets and edges to highlight |
+| `POST` | `/api/token/scan` `{mint}` | Fetch a launch, store it in the graph, return the report |
+| `GET` | `/api/token?mint=` / `/api/tokens` | Re-analyze a stored launch / list scanned launches |
+| `GET` | `/api/graph`, `/api/insights?address=`, `/api/trail?from=&to=`, `/api/patterns?kind=` | Wallet graph features |
+| `POST` | `/api/ingest` `{address, depth, limit}` | Pull a wallet's history |
 | `POST` | `/api/cypher` `{query}` | Read-only Cypher console |
+| `POST` | `/api/ask` `{question, context}` | Plain-English investigation by Claude over the graph |
 
 ## Project layout
 
 ```
-src/solana.rs   RPC client + balance-diff transfer extraction (with tests)
-src/graph.rs    Relate store: schema, writes, trail/pattern/insight Cypher
-src/ingest.rs   Breadth-first wallet expansion
-src/web.rs      Axum API
-static/         Single-page UI (Cytoscape.js)
-data/demo.json  Offline mainnet sample
+src/queries.rs   Every read query, shared by the native app and the browser build
+src/bundle.rs    Launch forensics: fetch, find buyers, load into the graph, score
+src/graph.rs     Relate store: schema, writes, wallet features
+src/solana.rs    RPC client and balance-diff transfer extraction
+src/ai.rs        Claude with a read-only run_cypher tool
+src/web.rs       Axum API;  static/  the UI and the Relate WASM adapter
+docs/            The exported browser-only demo (GitHub Pages)
+data/            Real mainnet cases for offline replay
 ```
+
+There are 10 tests (`cargo test`). They cover:
+- the transfer parser,
+- every wallet query on a planted graph,
+- the launch detector on a planted bundle (creator, shared funder, creation-block buys, a routed bot buy),
+- the read-only guard,
+- a check that every shared query runs and is read-only.
 
 ## Limitations and honesty notes
 
-- ChainTrail shows **flows of value between addresses**. A transfer edge does not prove who controls a wallet, and patterns such as shared funders are leads, not verdicts.
-- Balance diffing attributes multi-party transactions (swaps, batch payouts) by greedy matching. The totals are exact, but which sender is paired with which receiver is an approximation when there are several on each side.
-- Only the most recent `--limit` transactions per wallet are fetched. Deep history needs a paid RPC.
+- Links are **leads, not verdicts**. A shared funder can be an exchange hot wallet, and a transfer edge does not prove who controls a wallet.
+- Balance diffing pairs senders and receivers greedily in multi-party transactions. The totals are exact, but the pairings are approximate.
+- Only the first ~50 launch transactions and the first 2 transactions of each of the first 20 buyers are read. Deeper history needs a paid RPC.
+- The browser demo is read-only. Scanning and AI need the local app.
 
 ## Built during the hackathon
 
-All code in this repository was written from 7 Dec 2026 for the Relate by Neo4j Hackathon. AI assistance: Claude (Anthropic) was used as a coding assistant for scaffolding, Cypher and documentation. Design decisions, testing and review were done by the author.
+All code was written from 7 Dec 2026 for the [Relate by Neo4j Hackathon](https://relate.devpost.com/). **AI disclosure:** Claude (Anthropic) was used as a coding assistant for scaffolding, Cypher and documentation, and the app's optional "Ask in plain English" feature calls Claude at runtime. Design decisions, testing and review were done by the author.
 
-## License
-
-MIT
+MIT license. Relate is Apache-2.0. On-chain data comes from public Solana RPC.
