@@ -5,12 +5,18 @@
 // graph into an in-memory Relate database inside the tab and answer the UI's
 // /api/* calls with the very same queries — no server involved.
 
-import init, { RelateDb } from "https://cdn.jsdelivr.net/npm/@relate/relate-wasm@1.5.0/relate.js";
+// Relate WASM (Apache-2.0) is served from this site (vendor/), not a CDN, so
+// ad blockers and CDN outages cannot stop the demo from starting.
+const RELATE_URL = "./vendor/relate-wasm-1.5.0/relate.js";
 
 const status = (t) => { const el = document.getElementById("status"); if (el) el.textContent = t; };
 
 async function boot() {
-  status("Starting Relate (WebAssembly) in your browser…");
+  status("Starting Relate (WebAssembly) in your browser… (downloads a 7 MB engine once)");
+  let mod;
+  try { mod = await import(RELATE_URL); }
+  catch (e) { throw new Error("could not load the Relate engine (" + e.message + "). Try reloading, or turn off blockers for this page."); }
+  const { default: init, RelateDb } = mod;
   await init();
   const [Q, data] = await Promise.all([
     fetch("queries.json").then((r) => r.json()),

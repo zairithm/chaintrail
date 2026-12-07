@@ -125,8 +125,10 @@ async fn do_ingest(State(s): S, Json(r): Json<IngestReq>) -> ApiResult {
         limit: r.limit.clamp(1, 100),
         fanout: 5,
     };
-    let stats = ingest(&s.rpc, &s.graph, &address, &opts, None).await?;
-    Ok(Json(serde_json::to_value(stats)?))
+    let set = |m: String| *s.progress.lock().unwrap() = m;
+    let result = ingest(&s.rpc, &s.graph, &address, &opts, None, &set).await;
+    set(String::new());
+    Ok(Json(serde_json::to_value(result?)?))
 }
 
 async fn tokens(State(s): S) -> ApiResult {

@@ -221,8 +221,12 @@ if (window.CT_STATIC) {
   const m = document.createElement('script'); m.type = 'module'; m.src = 'relate-api.js'; document.head.appendChild(m);
 }
 
+const LIVE_ONLY = ['/api/ingest', '/api/token/scan', '/api/ask'];
 async function api(path, opts) {
-  if (staticApi) return (await staticApi)(path, opts);
+  if (staticApi && LIVE_ONLY.some(p => path.startsWith(p)))
+    throw new Error('This browser demo is read-only. Pulling wallets, scanning new tokens and AI need the local app (see the README). Try a scanned token above instead.');
+  if (staticApi) return (await Promise.race([staticApi, new Promise((_, rej) => setTimeout(() =>
+    rej(new Error('The in-browser Relate engine is taking too long to start. Reload the page; if it keeps happening, turn off ad or script blockers for this site.')), 60000))]))(path, opts);
   if (location.protocol === 'file:')
     throw new Error('This is the raw HTML file. Start the app with `chaintrail serve` and open http://127.0.0.1:3000.');
   const r = await fetch(path, opts);
@@ -319,8 +323,14 @@ $('zfit').onclick = () => cy.animate({ fit: { padding: 40 } }, { duration: 300 }
 $('ingestBtn').onclick = () => busy($('ingestBtn'), async () => {
   const address = $('seed').value.trim();
   if (!address) return status('Enter a wallet address first.', true);
-  status('Pulling transactions from Solana… the public RPC manages about one per second.');
-  const r = await post('/api/ingest', { address, depth: +$('depth').value, limit: +$('limit').value });
+  const depth = +$('depth').value, limit = +$('limit').value;
+  const est = Math.max(1, Math.round(limit * (depth > 1 ? 6 : 1) / 60));
+  status(`Pulling transactions from Solana… the public RPC manages about one per second (about ${est} min for these settings).`);
+  const poll = setInterval(async () => {
+    try { const p = await api('/api/progress'); if (p.message) status(`${p.message} · about ${est} min in total on the public RPC`); } catch {}
+  }, 1500);
+  let r;
+  try { r = await post('/api/ingest', { address, depth, limit }); } finally { clearInterval(poll); }
   status(`Added ${r.transactions} transactions and ${r.transfers} transfers across ${r.wallets_expanded} wallets.`);
   await loadGraph();
   focusNode(address);

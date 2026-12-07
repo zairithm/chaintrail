@@ -142,6 +142,7 @@ async fn main() -> Result<()> {
                     fanout,
                 },
                 save.as_ref().map(|_| &mut rec),
+                &|m| eprintln!("{m}"),
             )
             .await?;
             if let Some(path) = save {

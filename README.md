@@ -191,10 +191,11 @@ There are 10 tests (`cargo test`). They cover:
 - Links are **leads, not verdicts**. A shared funder can be an exchange hot wallet, and a transfer edge does not prove who controls a wallet.
 - Balance diffing pairs senders and receivers greedily in multi-party transactions. The totals are exact, but the pairings are approximate.
 - Only the first ~50 launch transactions and the first 2 transactions of each of the first 20 buyers are read. Deeper history needs a paid RPC.
-- The browser demo is read-only. Scanning and AI need the local app.
+- The browser demo is read-only. Pulling wallets, scanning tokens and AI need the local app.
+- Pulling a wallet uses the free public RPC, about one transaction per second: 2 hops × 25 transactions takes about 2–3 minutes. The app shows live progress; pass `--rpc` for a faster provider.
 
 ## Built during the hackathon
 
 All code was written from 7 Dec 2026 for the [Relate by Neo4j Hackathon](https://relate.devpost.com/). **AI disclosure:** Claude (Anthropic) was used as a coding assistant for scaffolding, Cypher and documentation, and the app's optional "Ask in plain English" feature calls Claude at runtime. Design decisions, testing and review were done by the author.
 
-MIT license. Relate is Apache-2.0. On-chain data comes from public Solana RPC.
+MIT license. Relate is Apache-2.0; the browser demo serves an unmodified copy of `@relate/relate-wasm` 1.5.0 from `docs/vendor/`, so it does not depend on a CDN. On-chain data comes from public Solana RPC.

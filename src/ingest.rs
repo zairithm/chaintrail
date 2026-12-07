@@ -28,23 +28,27 @@ pub async fn ingest(
     seed: &str,
     opts: &IngestOptions,
     mut record: Option<&mut Vec<serde_json::Value>>,
+    progress: &(dyn Fn(String) + Sync),
 ) -> Result<IngestStats> {
     let mut stats = IngestStats::default();
     let mut seen = BTreeSet::new();
     let mut frontier = vec![seed.to_string()];
 
-    for hop in 0..opts.depth.max(1) {
+    let depth = opts.depth.max(1);
+    for hop in 0..depth {
         let mut next = Vec::new();
-        for wallet in frontier {
+        let n_wallets = frontier.len();
+        for (wi, wallet) in frontier.into_iter().enumerate() {
             if !seen.insert(wallet.clone()) {
                 continue;
             }
-            eprintln!(
-                "[hop {hop}] {wallet}: fetching up to {} transactions",
-                opts.limit
-            );
+            let short = format!("{}…{}", &wallet[..4], &wallet[wallet.len() - 4..]);
+            let step = format!("Hop {} of {depth}, wallet {} of {n_wallets} ({short})", hop + 1, wi + 1);
+            progress(format!("{step}: listing transactions"));
             let sigs = rpc.signatures(&wallet, opts.limit).await?;
-            for sig in sigs {
+            let n_sigs = sigs.len();
+            for (i, sig) in sigs.into_iter().enumerate() {
+                progress(format!("{step}: transaction {} of {n_sigs}", i + 1));
                 if graph.lock().unwrap().has_tx(&sig)? {
                     continue;
                 }
