@@ -297,14 +297,21 @@ function clearHighlight() {
   document.querySelectorAll('[data-p]').forEach(b => b.classList.remove('active'));
 }
 
-cy.on('tap', 'node', async (ev) => {
-  const a = ev.target.id();
-  if (ev.originalEvent.shiftKey) { $('to').value = a; status('“To” set — now show the trail.'); return; }
+// Spotlight one wallet: it, its direct counterparties and the money between them.
+async function showWallet(a, zoomIn) {
   $('from').value = a; $('seed').value = a;
   clearHighlight();
+  const n = cy.$id(a);
+  if (zoomIn && n.length) {
+    const near = n.closedNeighborhood();
+    cy.elements().addClass('faded');
+    near.removeClass('faded').addClass('hot');
+    cy.animate({ fit: { eles: near, padding: 80 } }, { duration: 450 });
+    cy.$(':selected').unselect(); n.select();
+  }
   try {
     const i = await api('/api/insights?address=' + encodeURIComponent(a));
-    status('Wallet insights');
+    status(zoomIn && n.length ? `Showing ${short(a)} and its ${n.neighborhood('node').length} direct counterparties · click empty space to see everything` : 'Wallet insights');
     out(`<div class="card"><div class="sub">${link(a)}</div>
       <table><tr><th>Asset</th><th>In</th><th>Out</th></tr>
       ${i.flows.map(f => `<tr><td>${esc(short(f.asset))}</td><td class="num">${fmt(f.inflow)}</td><td class="num">${fmt(f.outflow)}</td></tr>`).join('')}</table>
@@ -312,6 +319,11 @@ cy.on('tap', 'node', async (ev) => {
       <table><tr><th>Wallet</th><th>Asset</th><th>Sent</th><th>Received</th></tr>
       ${i.counterparties.map(c => `<tr><td>${link(c.address)}</td><td>${esc(short(c.asset))}</td><td class="num">${fmt(c.sent)}</td><td class="num">${fmt(c.received)}</td></tr>`).join('')}</table></div>`);
   } catch (e) { status(e.message, true); }
+}
+cy.on('tap', 'node', (ev) => {
+  const a = ev.target.id();
+  if (ev.originalEvent.shiftKey) { $('to').value = a; status('“To” set — now show the trail.'); return; }
+  showWallet(a, false);
 });
 cy.on('tap', ev => { if (ev.target === cy) clearHighlight(); });
 window.focusNode = a => { const n = cy.$id(a); if (n.length) { cy.animate({ center: { eles: n }, zoom: 1.6 }); cy.$(':selected').unselect(); n.select(); } };
@@ -333,7 +345,10 @@ $('ingestBtn').onclick = () => busy($('ingestBtn'), async () => {
   try { r = await post('/api/ingest', { address, depth, limit }); } finally { clearInterval(poll); }
   status(`Added ${r.transactions} transactions and ${r.transfers} transfers across ${r.wallets_expanded} wallets.`);
   await loadGraph();
-  focusNode(address);
+  const msg = `Added ${r.transactions} new transactions and ${r.transfers} transfers across ${r.wallets_expanded} wallets.`;
+  if (!cy.$id(address).length) return status(msg + ' This wallet has no SOL or token transfers in its recent history, so it has no edges to show.');
+  await showWallet(address, true);
+  status(msg + ` Highlighting ${short(address)} and its direct counterparties · click empty space to see everything.`);
 });
 
 $('trailBtn').onclick = () => busy($('trailBtn'), async () => {
