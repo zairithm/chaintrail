@@ -111,15 +111,35 @@ struct CypherReq {
 }
 /// Read-only Cypher console over the investigation graph.
 async fn cypher(State(s): S, Json(r): Json<CypherReq>) -> ApiResult {
-    let upper = r.query.to_uppercase();
-    for w in ["CREATE", "MERGE", "DELETE", "SET ", "REMOVE", "DROP", "LOAD CSV", "CALL "] {
-        if upper.contains(w) {
-            return Err(anyhow::anyhow!("the console is read-only ({} is not allowed)", w.trim()).into());
-        }
+    if let Some(w) = write_keyword(&r.query) {
+        return Err(anyhow::anyhow!("the console is read-only ({w} is not allowed)").into());
     }
     let env = s.graph.lock().unwrap().raw(&r.query, json!({}));
     if let Some(e) = env.get("error").and_then(Value::as_str) {
         return Err(anyhow::anyhow!("{e}").into());
     }
     Ok(Json(json!({"columns": env["columns"], "rows": env["rows"]})))
+}
+
+/// The first write/side-effect keyword in `query`, matched as a whole word
+/// (so `t.asset` or `created_at` don't trip the guard).
+fn write_keyword(query: &str) -> Option<&'static str> {
+    const BLOCKED: [&str; 8] = ["CREATE", "MERGE", "DELETE", "SET", "REMOVE", "DROP", "LOAD", "CALL"];
+    query
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .find_map(|tok| BLOCKED.iter().copied().find(|b| tok.eq_ignore_ascii_case(b)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_keyword;
+
+    #[test]
+    fn read_only_guard_matches_whole_words() {
+        assert_eq!(write_keyword("MATCH ()-[t]->() RETURN t.asset AS asset, t.created_at"), None);
+        assert_eq!(write_keyword("MATCH (n) SET n.x = 1"), Some("SET"));
+        assert_eq!(write_keyword("match (n) detach delete n"), Some("DELETE"));
+        assert_eq!(write_keyword("LOAD CSV FROM 'x' AS r RETURN r"), Some("LOAD"));
+        assert_eq!(write_keyword("CALL db.labels()"), Some("CALL"));
+    }
 }
