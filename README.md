@@ -12,7 +12,12 @@ It reports how much of the supply those linked wallets grabbed at launch. That i
 
 **Live demo: https://zairithm.github.io/chaintrail/**
 
-This is the full UI with Relate compiled to WebAssembly, running *inside your browser tab* on a real mainnet case. Click a scanned token under **1 · Check a token launch**.
+This is the full UI with Relate compiled to WebAssembly, running *inside your browser tab* on a real mainnet case. Click a scanned token under **1 · Check a token launch**, or jump straight to a result:
+
+- [High-risk launch, 26% in linked wallets](https://zairithm.github.io/chaintrail/#token=C5s6vFDC1xYb43ggLXeDa2X9fwoqxDKHuTZ85RTVpump)
+- [Creation-block bundle, one wallet took 13%](https://zairithm.github.io/chaintrail/#token=4vbm2cfSZnFbfygMvFnTDouVBzCeTK58Tvb5QPKjpump)
+- [Clean launch, for contrast](https://zairithm.github.io/chaintrail/#token=6pgb9KZQwzfrhZhViJW7a29YuRx6hHqNXavNQwympump)
+- [Round-trip detection (quantified path)](https://zairithm.github.io/chaintrail/#pattern=cycles)
 
 ![Launch analysis: 26% of the supply was bought by linked wallets](docs/screenshots/launch-1-high-risk.jpg)
 
@@ -21,6 +26,10 @@ This is the full UI with Relate compiled to WebAssembly, running *inside your br
 | `C5s6…pump` | 🔴 **High**, 26% of supply in linked wallets | Two buyers funded by one wallet, two in the creation block, and buyers sending SOL to each other |
 | `4vbm…pump` | 🔴 **High**, 28% | Five buyers inside the creation block, one of them taking 13% of the supply |
 | `6pgb…pump` | 🟢 **Low**, 0.1% | No links between the early buyers |
+
+| Creation-block bundle (`4vbm…pump`) | Round-trips found by a quantified path |
+| --- | --- |
+| ![Five buyers in the creation block](docs/screenshots/launch-2-bundle.jpg) | ![Round-trip money flows](docs/screenshots/6-round-trips.jpg) |
 
 ---
 
@@ -84,7 +93,9 @@ The other checks follow the same pattern:
 
 ## Run it locally (about 1 minute)
 
-You need Rust 1.99 or newer (`rustup update stable`). No database or API key is needed for the core features.
+**Prebuilt binaries** for Windows, macOS (Apple silicon) and Linux are on the [Releases page](https://github.com/zairithm/chaintrail/releases/latest). Each archive includes the `data/` folder, so you can skip `cargo build` and run the same commands with `./chaintrail`.
+
+To build from source you need Rust 1.99 or newer (`rustup update stable`). No database or API key is needed for the core features.
 
 ```bash
 git clone https://github.com/zairithm/chaintrail && cd chaintrail
@@ -125,11 +136,14 @@ Run `ant auth login`, or set `ANTHROPIC_API_KEY`, then restart `serve`. Ask thin
 
 ### Hand the graph to any AI agent (MCP)
 
-Stop `chaintrail serve` first, because Relate allows one writer per store. Then serve the file and point your MCP client at it:
+Install the [Relate CLI](https://relatedb.ai), stop `chaintrail serve` first (Relate allows one writer per store), then serve the same file over MCP:
 
 ```bash
-relate serve --database ./demo.rl --mcp 7475
+relate serve --database ./demo.rl --mcp 7475 --read-only     # streamable HTTP on port 7475
+claude mcp add chaintrail -- relate serve --database ./demo.rl --mcp stdio --read-only   # or as a Claude Code tool
 ```
+
+Tested with Relate 1.5.0. The server exposes `read_cypher` and `get_schema` (plus `write_cypher` without `--read-only`). An agent can call `read_cypher` with `MATCH (t:Token)<-[:BOUGHT]-(w) RETURN t.mint, count(w)`, and in read-only mode `CREATE` is rejected.
 
 ## How transfers are derived
 
@@ -161,6 +175,7 @@ src/solana.rs    RPC client and balance-diff transfer extraction
 src/ai.rs        Claude with a read-only run_cypher tool
 src/web.rs       Axum API;  static/  the UI and the Relate WASM adapter
 docs/            The exported browser-only demo (GitHub Pages)
+.github/         Release workflow: Windows, macOS and Linux binaries on every tag
 data/            Real mainnet cases for offline replay
 ```
 

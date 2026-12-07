@@ -339,6 +339,7 @@ $('trailBtn').onclick = () => busy($('trailBtn'), async () => {
 document.querySelectorAll('[data-p]').forEach(btn => btn.onclick = () => busy(btn, async () => {
   const r = await api('/api/patterns?kind=' + btn.dataset.p);
   clearHighlight();
+  history.replaceState(null, '', '#pattern=' + btn.dataset.p);
   if (!r.items.length) { out(''); return status('Nothing found for this pattern yet.'); }
   btn.classList.add('active');
   highlight(r.items.flatMap(i => i.wallets), r.items.flatMap(i => i.edges || []));
@@ -427,6 +428,7 @@ async function showToken(mint) {
   $('mint').value = mint;
   renderTokenGraph(r);
   renderTokenReport(r);
+  history.replaceState(null, '', '#token=' + mint);
   status(r.complete ? 'Launch analysis' : 'Launch analysis (partial — token history too long to reach its first transaction)');
 }
 async function loadRecent() {
@@ -450,7 +452,7 @@ $('scanBtn').onclick = () => busy($('scanBtn'), async () => {
     loadRecent();
   } finally { clearInterval(poll); }
 });
-$('backBtn').onclick = () => { tokenMode = false; $('legend').innerHTML = LEGEND_WALLET; $('back').style.display = 'none'; out(''); status(''); loadGraph(); };
+$('backBtn').onclick = () => { tokenMode = false; $('legend').innerHTML = LEGEND_WALLET; $('back').style.display = 'none'; out(''); status(''); history.replaceState(null, '', location.pathname + location.search); loadGraph(); };
 
 // ---------- Ask in English ----------
 function md(text) {
@@ -492,7 +494,13 @@ $('cypherBtn').onclick = () => busy($('cypherBtn'), async () => {
 if (window.CT_STATIC) {
   $('banner').innerHTML = '<b>Live demo, no install:</b> Relate is running inside this browser tab (WebAssembly) on a real mainnet case. Click a scanned token below to start. Scanning new tokens and AI questions need the local app.';
 }
-loadGraph().catch(e => status(e.message, true));
+// Deep links: #token=<mint> opens a launch report, #pattern=<kind> runs a pattern.
+const link0 = new URLSearchParams(location.hash.slice(1));
+loadGraph().then(() => {
+  if (link0.get('token')) return showToken(link0.get('token'));
+  const b = link0.get('pattern') && document.querySelector(`[data-p="${CSS.escape(link0.get('pattern'))}"]`);
+  if (b) b.click();
+}).catch(e => status(e.message, true));
 loadRecent().catch(() => {});
 </script>
 </body>
