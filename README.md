@@ -13,7 +13,7 @@ It reports how much of the supply those linked wallets grabbed at launch. That i
 > 2. Click a red finding in the report, such as *"2 buyers funded by the same wallet"*, to highlight those wallets in the graph. Open **"The graph query behind this"** to see the exact Cypher that found it, or run it yourself in the console.
 > 3. Click **Back to the full graph**, then **Round-trips** under *Spot patterns*: money that leaves a wallet and comes back, found with a quantified path pattern.
 >
-> To run it locally with live scanning and the AI agent, see [Run it locally](#run-it-locally-about-1-minute) (prebuilt binaries, or `cargo build`). To hand the same graph to any AI agent over MCP, see [the MCP section](#hand-the-graph-to-any-ai-agent-mcp).
+> To run it locally with live scanning and the AI agent, see [Setup and run](#setup-and-run-about-1-minute) (prebuilt binaries, or `cargo build`). To hand the same graph to any AI agent over MCP, see [the MCP section](#hand-the-graph-to-any-ai-agent-mcp).
 
 ### ▶ Try it in 10 seconds, no install
 
@@ -40,15 +40,23 @@ This is the full UI with Relate compiled to WebAssembly, running *inside your br
 
 ---
 
-## Who it's for
+## Use case
+
+**The problem:** on pump.fun thousands of tokens launch every day, and the classic rug is one operator buying the first blocks through many wallets, then dumping on real buyers. **The relationships that matter:** *wallet → funded → buyer*, *creator → funded → buyer*, *buyer → paid → buyer*, and *who bought in the creation block*. ChainTrail turns those into a risk score: the share of supply grabbed by linked wallets.
+
+**Who it's for:**
 
 - **Traders** deciding whether to ape a fresh launch. "Who are the early holders, really?" is the question explorers can't answer quickly.
 - **Community moderators and KOLs** vetting tokens before they share them.
 - **Investigators** following stolen or rugged funds across wallets.
 
-Explorers show one transaction at a time. These questions are about *relationships*: who funded whom, and who is connected to whom. That is exactly what a graph database is for.
+Block explorers show one transaction at a time. These questions are about *relationships*: who funded whom, and who is connected to whom. That is exactly what a graph database is for.
 
 ## How Relate is used
+
+- **Mode: single file.** The whole investigation is one `.rl` file: [`store/chaintrail.rl`](store/chaintrail.rl) in this repo.
+- **Why this mode:** an investigation is a case file. A single file can be committed, attached to a report, handed to a colleague or served to an AI agent over MCP, and judges can inspect it with the `relate` CLI without running ChainTrail. Each scan writes into it in a transaction, so it survives restarts. The browser demo uses Relate's **in-memory** mode instead, because a static page cannot write files; it rebuilds the same graph from the exported case in under a second.
+- **What the graph models:** wallets, the money that moved between them (SOL and tokens), the tokens they bought at launch, who created each token, and the transactions behind it all. See [The graph](#the-graph).
 
 The whole investigation is a graph, and every feature is a Cypher query against it. Relate is the only database, and it runs in three places:
 
@@ -59,6 +67,18 @@ The whole investigation is a graph, and every feature is a Cypher query against 
 | Any AI agent | **`relate serve --mcp`** | Serve the same `.rl` file over MCP and let Claude (or any MCP client) investigate it. |
 
 The built-in **Ask in plain English** box hands the graph to an LLM agent (Groq's free `openai/gpt-oss-120b`, or Claude). The agent gets one tool, `run_cypher` (read-only). It writes its own queries against the Relate graph, checks the numbers, and returns a short case report. The UI shows every query it ran.
+
+```mermaid
+flowchart LR
+  RPC[Solana RPC] -->|transactions| ING[ChainTrail ingest<br/>balance diffs]
+  ING -->|MERGE / UNWIND| RL[(Relate store<br/>store/chaintrail.rl)]
+  Q[src/queries.rs<br/>shared Cypher] --> APP[Native app + UI<br/>embedded Relate crate]
+  RL --> APP
+  RL -->|export| WASM[Browser demo<br/>Relate WASM, in memory]
+  Q -->|queries.json| WASM
+  RL -->|relate serve --mcp| MCP[Any AI agent<br/>over MCP]
+  APP -->|read-only run_cypher| LLM[LLM investigator<br/>Groq or Claude]
+```
 
 ### The graph
 
@@ -98,25 +118,50 @@ The other checks follow the same pattern:
 - **Medium:** at least 5%, or any link with at least 1%.
 - **Low:** everything else.
 
-## Run it locally (about 1 minute)
+## Setup and run (about 1 minute)
 
-**Prebuilt binaries** for Windows, macOS (Apple silicon) and Linux are on the [Releases page](https://github.com/zairithm/chaintrail/releases/latest). Each archive includes the `data/` folder, so you can skip `cargo build` and run the same commands with `./chaintrail`.
+**Prebuilt binaries** for Windows, macOS (Apple silicon) and Linux are on the [Releases page](https://github.com/zairithm/chaintrail/releases/latest). Each archive includes `store/` and `data/`, so you can skip `cargo build` and run the same commands with `./chaintrail`.
 
-To build from source you need Rust 1.99 or newer (`rustup update stable`). No database or API key is needed for the core features.
+To build from source you need Rust 1.99 or newer (`rustup update stable`). No database server or API key is needed for the core features.
 
 ```bash
 git clone https://github.com/zairithm/chaintrail && cd chaintrail
 cargo build --release
 
-# Load the bundled real mainnet case: 3 token launches plus a wallet neighbourhood, no network needed
-./target/release/chaintrail --db demo.rl demo
-for f in data/launch-demo*.json; do ./target/release/chaintrail --db demo.rl scan --file "$f" > /dev/null; done
-
-./target/release/chaintrail --db demo.rl serve
-# open http://127.0.0.1:3000
+# Open the committed case file and start the UI: no network needed
+./target/release/chaintrail --db store/chaintrail.rl serve
+# open http://127.0.0.1:3000 and click a scanned token
 ```
 
-On Windows, use `target\release\chaintrail.exe`. To load the three launch files, run the `scan --file` line once per file.
+On Windows, use `target\release\chaintrail.exe`.
+
+**First result without the UI** (stop `serve` first: a Relate store has one writer process at a time):
+
+```bash
+./target/release/chaintrail --db store/chaintrail.rl scan --file data/launch-demo.json   # prints the launch report as JSON
+```
+
+**Rebuild the store from the raw data** (to check it is reproducible):
+
+```bash
+./target/release/chaintrail --db fresh.rl demo
+for f in data/launch-demo*.json; do ./target/release/chaintrail --db fresh.rl scan --file "$f" > /dev/null; done
+```
+
+## Where the data lives
+
+| Path | What it is |
+| --- | --- |
+| [`store/chaintrail.rl`](store/chaintrail.rl) | **The persistent Relate store** (single file, ~360 KB): 648 nodes, 998 relationships. Three real pump.fun launches plus a wallet neighbourhood. |
+| [`data/`](data/) | The raw mainnet transactions it was built from, for offline replay (`scan --file`, `demo`). |
+| [`docs/case.json`](docs/case.json) | The same graph exported for the browser demo, which loads it into Relate WASM. |
+
+Inspect the store with the official Relate CLI, without ChainTrail:
+
+```bash
+relate info --database store/chaintrail.rl
+relate -d store/chaintrail.rl "MATCH (t:Token)<-[b:BOUGHT]-(w:Wallet) RETURN t.mint AS mint, count(w) AS buyers, round(sum(b.pct), 2) AS pct_bought"
+```
 
 ### Scan a live token
 
@@ -153,8 +198,8 @@ On Windows PowerShell use `$env:GROQ_API_KEY = "..."`. Ask things like *"Which w
 Install the [Relate CLI](https://relatedb.ai), stop `chaintrail serve` first (Relate allows one writer per store), then serve the same file over MCP:
 
 ```bash
-relate serve --database ./demo.rl --mcp 7475 --read-only     # streamable HTTP on port 7475
-claude mcp add chaintrail -- relate serve --database ./demo.rl --mcp stdio --read-only   # or as a Claude Code tool
+relate serve --database ./store/chaintrail.rl --mcp 7475 --read-only     # streamable HTTP on port 7475
+claude mcp add chaintrail -- relate serve --database ./store/chaintrail.rl --mcp stdio --read-only   # or as a Claude Code tool
 ```
 
 Tested with Relate 1.5.0. The server exposes `read_cypher` and `get_schema` (plus `write_cypher` without `--read-only`). An agent can call `read_cypher` with `MATCH (t:Token)<-[:BOUGHT]-(w) RETURN t.mint, count(w)`, and in read-only mode `CREATE` is rejected.
@@ -189,6 +234,7 @@ src/graph.rs     Relate store: schema, writes, wallet features
 src/solana.rs    RPC client and balance-diff transfer extraction
 src/ai.rs        LLM agent (Groq or Claude) with a read-only run_cypher tool
 src/web.rs       Axum API;  static/  the UI and the Relate WASM adapter
+store/           The persistent Relate store (single .rl file) judges can inspect
 docs/            The exported browser-only demo (GitHub Pages)
 .github/         Release workflow: Windows, macOS and Linux binaries on every tag
 data/            Real mainnet cases for offline replay

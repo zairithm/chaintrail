@@ -42,7 +42,7 @@ jobs:
           mkdir -p "dist/${{ matrix.name }}"
           bin=chaintrail; [ "${{ runner.os }}" = "Windows" ] && bin=chaintrail.exe
           cp "target/${{ matrix.target }}/release/$bin" "dist/${{ matrix.name }}/"
-          cp -r data README.md "dist/${{ matrix.name }}/"
+          cp -r data store README.md "dist/${{ matrix.name }}/"
           cd dist
           if [ "${{ runner.os }}" = "Windows" ]; then
             7z a "${{ matrix.name }}.zip" "${{ matrix.name }}" > /dev/null
