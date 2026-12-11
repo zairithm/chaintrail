@@ -176,7 +176,7 @@
 
   <section class="card">
     <h2><span class="n">5</span>Ask in plain English <span class="chip" style="margin-left:auto">AI</span></h2>
-    <p class="hint">Claude writes the Cypher, runs it on your graph and explains what it found.</p>
+    <p class="hint">An AI agent (Groq or Claude) writes the Cypher, runs it on your graph and explains what it found.</p>
     <textarea id="question" aria-label="Question" style="height:72px;font-family:var(--font)">Which wallet funded the most early buyers, and what else did it do?</textarea>
     <button id="askBtn" class="secondary">Investigate with AI</button>
   </section>
@@ -412,6 +412,7 @@ function renderTokenGraph(r) {
 }
 
 function renderTokenReport(r) {
+  window.lastReport = r;
   const n = (r.buyers || []).length;
   const risk = r.risk || 'low';
   out(`<div class="verdict ${risk}">
@@ -495,16 +496,19 @@ function md(text) {
 $('askBtn').onclick = () => busy($('askBtn'), async () => {
   const question = $('question').value.trim();
   if (!question) return status('Type a question first.', true);
-  status('Claude is querying the graph… (usually 20–60 seconds)');
-  const context = tokenMode ? `Viewing the launch analysis of token ${$('mint').value.trim()}` :
+  status('The AI is querying the graph… (up to about a minute; free AI tiers are rate-limited)');
+  const rep = window.lastReport;
+  const context = tokenMode ? `Viewing the launch analysis of token ${$('mint').value.trim()}.` +
+    (rep ? ` ChainTrail's own analysis: risk ${rep.risk.toUpperCase()}, ${rep.flagged_pct}% of supply bought by linked wallets (${rep.early_pct}% bought by all early buyers). Findings: ${rep.reasons.join('; ')}.` +
+           rep.clusters.filter(c => c.funder).map(c => ` Funder ${c.funder} -> ${c.wallets.join(', ')}.`).join('') : '') :
                   ($('from').value ? `Selected wallet ${$('from').value}` : '');
   const r = await post('/api/ask', { question, context });
   const found = (r.answer.match(/[1-9A-HJ-NP-Za-km-z]{32,44}/g) || []).filter(a => cy.$id(a).length);
   if (found.length) (tokenMode ? tokenHighlight(found, []) : highlight(found, []));
   out(`<div class="card answer">${md(r.answer)}
-    <details class="q"><summary>${r.queries.length} Cypher quer${r.queries.length === 1 ? 'y' : 'ies'} Claude ran on the Relate graph</summary>
+    <details class="q"><summary>${r.queries.length} Cypher quer${r.queries.length === 1 ? 'y' : 'ies'} the AI ran on the Relate graph</summary>
     ${r.queries.map(q => `<pre>${esc(q.cypher)}\n→ ${q.error ? 'error' : q.rows + ' row(s)'}</pre>`).join('')}</details></div>`);
-  status('Answered by Claude from your local graph');
+  status(`Answered by ${r.model || 'the AI'} from your local graph`);
 });
 
 $('cypherBtn').onclick = () => busy($('cypherBtn'), async () => {

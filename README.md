@@ -51,7 +51,7 @@ The whole investigation is a graph, and every feature is a Cypher query against 
 | Browser demo (`chaintrail export`) | **`@relate/relate-wasm`**, Relate compiled to WebAssembly | The exported case is loaded into an in-memory Relate database in the tab. The **exact same Cypher** runs there, read from [`docs/queries.json`](docs/queries.json), which is generated from [`src/queries.rs`](src/queries.rs). |
 | Any AI agent | **`relate serve --mcp`** | Serve the same `.rl` file over MCP and let Claude (or any MCP client) investigate it. |
 
-The built-in **Ask in plain English** box also uses the graph as context for Claude. Claude gets one tool, `run_cypher` (read-only). It writes its own queries against the Relate graph, checks the numbers, and returns a short case report. The UI shows every query it ran.
+The built-in **Ask in plain English** box hands the graph to an LLM agent (Groq's free `openai/gpt-oss-120b`, or Claude). The agent gets one tool, `run_cypher` (read-only). It writes its own queries against the Relate graph, checks the numbers, and returns a short case report. The UI shows every query it ran.
 
 ### The graph
 
@@ -132,7 +132,14 @@ chaintrail export --out docs                      # build the browser-only demo 
 
 ### Ask in plain English (optional)
 
-Run `ant auth login`, or set `ANTHROPIC_API_KEY`, then restart `serve`. Ask things like *"Which wallet funded the most early buyers, and what else did it do?"* or click **Explain this launch with AI**. The model is `claude-opus-5-5`. Its only tool is a read-only Cypher tool.
+Set one key, then restart `serve`:
+
+```bash
+export GROQ_API_KEY=...        # free at https://console.groq.com/keys, uses openai/gpt-oss-120b (override with GROQ_MODEL)
+export ANTHROPIC_API_KEY=...   # or Claude (claude-opus-5-5); `ant auth login` also works
+```
+
+On Windows PowerShell use `$env:GROQ_API_KEY = "..."`. Ask things like *"Which wallet funded the most early buyers, and what else did it do?"* or click **Explain this launch with AI**, which also passes ChainTrail's own verdict to the agent. Its only tool is a read-only Cypher tool. On Groq's free tier (about 8k tokens a minute) an answer takes about a minute, because ChainTrail waits out the rate limit instead of failing.
 
 ### Hand the graph to any AI agent (MCP)
 
@@ -163,7 +170,7 @@ ChainTrail diffs balances instead of trusting instruction decoding, so swaps, CP
 | `GET` | `/api/graph`, `/api/insights?address=`, `/api/trail?from=&to=`, `/api/patterns?kind=` | Wallet graph features |
 | `POST` | `/api/ingest` `{address, depth, limit}` | Pull a wallet's history |
 | `POST` | `/api/cypher` `{query}` | Read-only Cypher console |
-| `POST` | `/api/ask` `{question, context}` | Plain-English investigation by Claude over the graph |
+| `POST` | `/api/ask` `{question, context}` | Plain-English investigation by an LLM agent (Groq or Claude) over the graph |
 
 ## Project layout
 
@@ -172,7 +179,7 @@ src/queries.rs   Every read query, shared by the native app and the browser buil
 src/bundle.rs    Launch forensics: fetch, find buyers, load into the graph, score
 src/graph.rs     Relate store: schema, writes, wallet features
 src/solana.rs    RPC client and balance-diff transfer extraction
-src/ai.rs        Claude with a read-only run_cypher tool
+src/ai.rs        LLM agent (Groq or Claude) with a read-only run_cypher tool
 src/web.rs       Axum API;  static/  the UI and the Relate WASM adapter
 docs/            The exported browser-only demo (GitHub Pages)
 .github/         Release workflow: Windows, macOS and Linux binaries on every tag
@@ -196,6 +203,6 @@ There are 10 tests (`cargo test`). They cover:
 
 ## Built during the hackathon
 
-All code was written from 7 Dec 2026 for the [Relate by Neo4j Hackathon](https://relate.devpost.com/). **AI disclosure:** Claude (Anthropic) was used as a coding assistant for scaffolding, Cypher and documentation, and the app's optional "Ask in plain English" feature calls Claude at runtime. Design decisions, testing and review were done by the author.
+All code was written from 7 Dec 2026 for the [Relate by Neo4j Hackathon](https://relate.devpost.com/). **AI disclosure:** Claude (Anthropic) was used as a coding assistant for scaffolding, Cypher and documentation, and the app's optional "Ask in plain English" feature calls an LLM (Groq or Claude) at runtime. Design decisions, testing and review were done by the author.
 
 MIT license. Relate is Apache-2.0; the browser demo serves an unmodified copy of `@relate/relate-wasm` 1.5.0 from `docs/vendor/`, so it does not depend on a CDN. On-chain data comes from public Solana RPC.
