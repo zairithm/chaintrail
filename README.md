@@ -8,6 +8,13 @@
 
 It reports how much of the supply those linked wallets grabbed at launch. That is the classic setup for a rug pull. You can also explore any wallet's money flows, trace trails between wallets, and ask questions in plain English.
 
+> **Judges: start here (2 minutes, nothing to install)**
+> 1. Open the [high-risk launch](https://zairithm.github.io/chaintrail/#token=C5s6vFDC1xYb43ggLXeDa2X9fwoqxDKHuTZ85RTVpump). Relate is running in your tab as WebAssembly.
+> 2. Click a red finding in the report, such as *"2 buyers funded by the same wallet"*, to highlight those wallets in the graph. Open **"The graph query behind this"** to see the exact Cypher that found it, or run it yourself in the console.
+> 3. Click **Back to the full graph**, then **Round-trips** under *Spot patterns*: money that leaves a wallet and comes back, found with a quantified path pattern.
+>
+> To run it locally with live scanning and the AI agent, see [Run it locally](#run-it-locally-about-1-minute) (prebuilt binaries, or `cargo build`). To hand the same graph to any AI agent over MCP, see [the MCP section](#hand-the-graph-to-any-ai-agent-mcp).
+
 ### ▶ Try it in 10 seconds, no install
 
 **Live demo: https://zairithm.github.io/chaintrail/**
@@ -170,6 +177,7 @@ ChainTrail diffs balances instead of trusting instruction decoding, so swaps, CP
 | `GET` | `/api/graph`, `/api/insights?address=`, `/api/trail?from=&to=`, `/api/patterns?kind=` | Wallet graph features |
 | `POST` | `/api/ingest` `{address, depth, limit}` | Pull a wallet's history |
 | `POST` | `/api/cypher` `{query}` | Read-only Cypher console |
+| `GET` | `/api/queries` | Every shared Cypher query by name (the UI shows the one behind each finding) |
 | `POST` | `/api/ask` `{question, context}` | Plain-English investigation by an LLM agent (Groq or Claude) over the graph |
 
 ## Project layout

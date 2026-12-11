@@ -60,6 +60,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/token/scan", post(token_scan))
         .route("/api/progress", get(progress))
         .route("/api/ask", post(ask))
+        .route("/api/queries", get(queries))
         .with_state(state)
 }
 
@@ -172,6 +173,15 @@ async fn ask(State(s): S, Json(r): Json<AskReq>) -> ApiResult {
     Ok(Json(
         crate::ai::ask(&s.graph, &r.question, r.context.as_deref()).await?,
     ))
+}
+
+/// Every shared read query by name, so the UI can show the Cypher behind a finding.
+async fn queries() -> ApiResult {
+    let map: serde_json::Map<String, Value> = crate::queries::all()
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), Value::String(v.to_string())))
+        .collect();
+    Ok(Json(Value::Object(map)))
 }
 
 async fn progress(State(s): S) -> ApiResult {

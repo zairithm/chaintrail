@@ -412,6 +412,11 @@ function renderTokenGraph(r) {
   $('stats').innerHTML = `Launch of <b>${esc(short(r.mint))}</b> · <b>${r.buyers.length}</b> early buyers · <b>${sus.size}</b> linked`;
 }
 
+// Which shared query (src/queries.rs) finds each kind of launch signal.
+const CLUSTER_QUERY = { shared_funder: 'LAUNCH_SHARED_FUNDERS', creator_linked: 'LAUNCH_CREATOR_LINKED',
+                        launch_bundle: 'LAUNCH_CREATION_SLOT', buyer_links: 'LAUNCH_BUYER_LINKS' };
+let queryCache = null;
+const allQueries = async () => queryCache || (queryCache = await api('/api/queries'));
 function renderTokenReport(r) {
   window.lastReport = r;
   const n = (r.buyers || []).length;
@@ -425,12 +430,31 @@ function renderTokenReport(r) {
     </div>
     ${r.clusters.map((c, i) => `<div class="card cluster" data-c="${i}"><div class="sub">${esc(c.title)}</div>
        ${c.funder ? `<div style="font-size:12.5px;margin-top:4px">Source: ${link(c.funder)}</div>` : ''}
-       <div style="display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:6px">${c.wallets.map(link).join('')}</div></div>`).join('')}
+       <div style="display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:6px">${c.wallets.map(link).join('')}</div>
+       ${CLUSTER_QUERY[c.kind] ? `<details class="q" data-k="${c.kind}"><summary>The graph query behind this</summary>
+         <pre>Loading…</pre><button class="secondary runq" style="width:auto;padding:6px 12px">Run it in the Cypher console</button></details>` : ''}</div>`).join('')}
     <div class="card"><div class="sub">First ${n} buyers</div>
       <table><tr><th>#</th><th>Wallet</th><th>% supply</th><th>Signals</th></tr>
       ${r.buyers.map(b => `<tr><td>${b.rank}</td><td>${link(b.address)}</td><td class="num">${pctFmt(b.pct)}</td>
         <td>${(b.flags || []).map(f => `<span class="flag ${f === 'fresh wallet' ? 'soft' : ''}">${esc(f)}</span>`).join('') || (b.traced ? '' : '<span style="color:var(--muted);font-size:11px">not traced</span>')}</td></tr>`).join('')}</table>
       <button class="secondary" id="explainBtn">Explain this launch with AI</button></div>`);
+  // Show the exact Cypher (shared with the native app) that produced each finding.
+  document.querySelectorAll('.cluster details').forEach(d => {
+    d.onclick = (e) => e.stopPropagation();
+    d.ontoggle = async () => {
+      if (!d.open) return;
+      try {
+        const q = (await allQueries())[CLUSTER_QUERY[d.dataset.k]];
+        const text = q.trim().replace(/\$mint/g, `'${r.mint}'`);
+        d.querySelector('pre').textContent = text;
+        d.querySelector('.runq').onclick = () => {
+          $('cypher').value = text;
+          $('cypherBtn').click();
+          $('cypher').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        };
+      } catch (e) { d.querySelector('pre').textContent = 'Could not load the query: ' + e.message; }
+    };
+  });
   document.querySelectorAll('.cluster').forEach(el => el.onclick = () => {
     const c = r.clusters[+el.dataset.c];
     const ws = c.wallets.concat(c.funder ? [c.funder] : []);

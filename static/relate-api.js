@@ -83,6 +83,7 @@ async function boot() {
     "/api/tokens": () => run(Q.LAUNCH_LIST),
     "/api/token": (p) => analyzeLaunch(run, Q, p.mint),
     "/api/progress": () => ({ message: "" }),
+    "/api/queries": () => Q,
     "/api/ingest": liveOnly,
     "/api/token/scan": liveOnly,
     "/api/ask": liveOnly,
